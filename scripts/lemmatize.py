@@ -1,35 +1,42 @@
 #!/usr/bin/env python3
 """
-Batch German lemmatizer using simplemma.
-Input: one word per line (lowercase).
+Batch lemmatizer using simplemma.
+Input: one word per line.
 Output: "stem\tdisplay" per line (tab-separated).
-
-Strategy for German noun detection:
-1. Lemmatize the lowercase form → get the base lemma
-2. Check if simplemma returns a capitalized lemma for the lowercase input
-   (simplemma knows German nouns: 'hand' → 'Hand', 'kinder' → 'Kind')
-3. If the lemma is capitalized → it's a noun, display capitalized
-4. If not → it's a verb/adj/etc, display lowercase
 """
 import sys
 import simplemma
 
+
 def main():
     lang = sys.argv[1] if len(sys.argv) > 1 else "de"
+    # Bind the underlying lemmatizer method directly to avoid per-word wrapper dispatch
+    if hasattr(simplemma, "_legacy_lemmatizer_for"):
+        lemmatize_fn = simplemma._legacy_lemmatizer_for(True, False).lemmatize
+        call_lemmatize = lambda w: lemmatize_fn(w, lang)
+    else:
+        call_lemmatize = lambda w: simplemma.lemmatize(w, lang=lang, greedy=True)
 
-    for line in sys.stdin:
-        word = line.strip()
+    data = sys.stdin.read()
+    if not data:
+        return
+
+    lines = data.splitlines()
+    out = []
+    append = out.append
+
+    for raw in lines:
+        word = raw.strip()
         if not word:
-            print("\t")
+            append("\t")
             continue
 
-        # Use greedy=True for better results in inflected languages like RU/PL
-        lemma = simplemma.lemmatize(word, lang=lang, greedy=True)
-        stem = lemma.lower()
-        display = lemma
+        lemma = call_lemmatize(word)
+        append(f"{lemma.lower()}\t{lemma}")
 
-        print(f"{stem}\t{display}")
+    sys.stdout.write("\n".join(out) + "\n")
     sys.stdout.flush()
+
 
 if __name__ == "__main__":
     main()

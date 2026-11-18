@@ -6,6 +6,6 @@ exit /b
 :main
 cd /d "%~dp0"
 call "%~dp0scripts\launch_anki.bat"
-pip install pystray Pillow -q 2>nul
+python -c "import pystray, PIL" 2>nul || pip install pystray Pillow -q 2>nul
 start "" pythonw "scripts\tray_launcher.py" "start.bat" "icon.ico" "VocabCurve"
 exit

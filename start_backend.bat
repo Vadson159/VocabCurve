@@ -14,8 +14,8 @@ echo.
 
 :: 1. Clean
 echo [STEP 1] Cleaning old processes on port 8000...
-for /f "tokens=5" %%a in ('netstat -aon ^| findstr /C:":8000 "') do (
-    taskkill /f /pid %%a 2>nul
+for /f "tokens=5" %%a in ('netstat -aon ^| findstr /C:":8000 " ^| findstr "LISTENING"') do (
+    if not "%%a"=="0" taskkill /f /pid %%a 2>nul
 )
 echo [OK] Done cleaning.
 echo.
@@ -32,7 +32,7 @@ if not "%SAVED_DIR%"=="%CD%" (
     rmdir /s /q backend\.venv 2>nul
     goto :REBUILD_VENV
 )
-goto :START_BACKEND
+goto :CHECK_DEPS
 
 :REBUILD_VENV
 echo [ACTION] Environment missing or path changed. Creating venv...
@@ -45,10 +45,17 @@ if not exist "backend\.venv\Scripts\activate.bat" (
 echo %CD%>"backend\.venv\install_dir.txt"
 echo [OK] Venv created successfully.
 
+:CHECK_DEPS
+fc /b "backend\requirements.txt" "backend\.venv\.reqs_installed" >nul 2>&1
+if errorlevel 1 (
+    echo [ACTION] Installing/updating backend Python dependencies...
+    call backend\.venv\Scripts\activate.bat
+    python -m pip install -r backend\requirements.txt
+    if not errorlevel 1 copy /y "backend\requirements.txt" "backend\.venv\.reqs_installed" >nul
+)
+
 :START_BACKEND
 echo [OK] Launching Uvicorn...
-call backend\.venv\Scripts\activate.bat
 cd backend
-python -m pip install -r requirements.txt
-uvicorn main:app --port 8000
+"%~dp0backend\.venv\Scripts\python.exe" -m uvicorn main:app --port 8000
 pause

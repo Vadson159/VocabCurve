@@ -11,12 +11,12 @@
   <img src="https://i.imgur.com/9Bc4VXF.png" alt="Screenshot 8" width="800"/>
 </div>
 
-VocabCurve is an advanced, fully local tool for interactive text reading, vocabulary analysis, and language learning. It acts as your personal reading assistant that tracks your known vocabulary, provides instant translations, generates audio pronunciations, and finds contextual images—all without relying on expensive cloud APIs (mostly local, except for Bing Image Search and Edge TTS).
+VocabCurve is an advanced tool for interactive text reading, vocabulary analysis, and language learning. It acts as your personal reading assistant that tracks your known vocabulary, provides instant translations, generates audio pronunciations, and finds contextual images. NLP runs locally; translation, images and speech use fast free-tier cloud services (Groq, Bing Image Search, Edge TTS).
 
 ## 🌟 Key Features
 
 * **Advanced NLP & Lemmatization:** Uses `spaCy` to accurately lemmatize words (grouping variations like *went* and *go*) and analyze sentence structure.
-* **Local Translation (NLLB-200):** Leverages Meta's `nllb-200-distilled-600M` model for completely offline, high-quality translations for sentences and words across 200+ languages.
+* **Translation (Groq API):** Uses a hosted LLM on [Groq](https://groq.com) (`openai/gpt-oss-120b` by default) for high-quality, sub-second translations of sentences and single words. Word lookups get dictionary-style lemma translations rather than literal word-for-word output. Results are cached in memory to avoid repeat calls.
 * **Interactive Reader:** Click any word while reading to see its lemma, frequency, and translation. Add it to your learning list or mark it as known.
 * **Text-to-Speech (Edge-TTS):** Instantly generate high-quality voice pronunciation for words or full sentences.
 * **Image Association:** Automatically search and download images via Bing Image Search to associate visual memory with new vocabulary.
@@ -27,7 +27,7 @@ VocabCurve is an advanced, fully local tool for interactive text reading, vocabu
 
 * **Backend:** Python + FastAPI
   * `spaCy` for NLP pipelines
-  * `Transformers` (HuggingFace) for local translation models
+  * Groq API for translation (no local model, no GPU needed)
   * `edge-tts` for voice synthesis
 * **Frontend:** React + Vite + Tailwind CSS v4 + TypeScript
 
@@ -52,7 +52,21 @@ pip install -r requirements.txt
 # Run the FastAPI server
 uvicorn main:app --reload --port 8000
 ```
-*Note: The first time you use the local translator or spaCy, it will download the necessary models (e.g., NLLB-200 and language-specific spaCy models).*
+Translation needs a free Groq API key:
+
+```bash
+# from the repo root
+cp backend/.env.example backend/.env
+# then edit backend/.env and set GROQ_API_KEY=gsk_...
+```
+
+Get a key at [console.groq.com/keys](https://console.groq.com/keys). `backend/.env` is gitignored, so your key stays out of version control.
+
+You can also paste the key into **Settings → Groq API Key** in the web app once the backend is
+running — it writes `backend/.env` for you and applies immediately, no restart needed. The
+browser extension has the same field under *VocabCurve Integration* in its settings page.
+
+*Note: the first time you analyze a text, spaCy downloads the language-specific model it needs.*
 
 ### 2. Start the Frontend
 In a new terminal window:
@@ -67,7 +81,7 @@ Open your browser at `http://localhost:5173`.
 
 ## 📂 Project Structure
 
-* `/backend` - The Python FastAPI server handling NLP, TTS, image search, and local translation.
+* `/backend` - The Python FastAPI server handling NLP, TTS, image search, and translation.
 * `/web` - The React application, interactive reader, and dashboard.
 * `/src` & `/scripts` - CLI tools and scripts for preprocessing and analysis.
 * `/userimages` - Locally saved images fetched from Bing.

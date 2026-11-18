@@ -1,18 +1,20 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { X, Check, Target, Ban, Tag as TagIcon, Plus, MessageSquare, Star, BookOpen, ChevronLeft, ChevronRight, Image as ImageIcon, Trash, Loader2, Volume2 } from 'lucide-react';
 import { useSharedUserData } from '../contexts/UserDataContext';
 import { useLanguage } from '../App';
-import { getArticle, formatNounCapitalization } from '../utils/languageRules';
+import { getArticle, formatNounCapitalization, getMostFrequentForm, getExampleText, toIsoLang } from '../utils/languageRules';
+import { lookupWordDetails } from '../utils/translationCache';
+import type { RawExample } from '../hooks/useAnalysisData';
 
-interface VocabularyWord {
+export interface VocabularyWord {
   stem: string;
   displayForm: string;
   article?: string;
   totalCount: number;
   pos?: string;
   forms: Record<string, number>;
-  examples?: { text: string; source: string }[];
-  sections?: number[];
+  examples?: RawExample[];
+  sections?: unknown[];
   origin?: string;
 }
 
@@ -25,10 +27,13 @@ interface WordDetailPanelProps {
 
 const CONTEXTS_PER_PAGE = 3;
 
+// Cache sentence translations across hover events so re-hovering doesn't hit localhost
+const sentenceTranslationCache = new Map<string, string>();
+
 function ContextSentence({
   text,
   source,
-  patterns,
+  highlightRegex,
   srcLang,
   tgtLang,
   getSourceLabel,
@@ -41,7 +46,7 @@ function ContextSentence({
 }: {
   text: string;
   source: string | null;
-  patterns: string[];
+  highlightRegex: RegExp | null;
   srcLang: string;
   tgtLang: string;
   getSourceLabel: (s: string) => string;
@@ -52,12 +57,22 @@ function ContextSentence({
   isGeneratingAudio?: boolean;
   isPlayingAudio?: boolean;
 }) {
-  const [translation, setTranslation] = useState<string | null>(null);
+  const cacheKey = `${toIsoLang(srcLang)}|${toIsoLang(tgtLang)}|${text}`;
+  const [translation, setTranslation] = useState<string | null>(() => sentenceTranslationCache.get(cacheKey) ?? null);
   const [isTranslating, setIsTranslating] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
 
+  useEffect(() => {
+    setTranslation(sentenceTranslationCache.get(cacheKey) ?? null);
+  }, [cacheKey]);
+
   const translate = async () => {
     if (translation || isTranslating) return;
+    const hit = sentenceTranslationCache.get(cacheKey);
+    if (hit) {
+      setTranslation(hit);
+      return;
+    }
     setIsTranslating(true);
     try {
       const res = await fetch('http://localhost:8000/api/translate', {
@@ -67,27 +82,44 @@ function ContextSentence({
           sentence: text,
           src_lang: srcLang,
           tgt_lang: tgtLang,
-          is_word: false
-        })
+          is_word: false,
+        }),
       });
       const json = await res.json();
-      if (res.ok && json.status !== 'error') setTranslation(json.translation);
-    } catch (e) { } finally { setIsTranslating(false); }
+      if (res.ok && json.status !== 'error' && json.translation) {
+        sentenceTranslationCache.set(cacheKey, json.translation);
+        setTranslation(json.translation);
+      }
+    } catch {
+      // ignore offline backend
+    } finally {
+      setIsTranslating(false);
+    }
   };
 
-  const pattern = patterns.map(p => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-  const regex = new RegExp(`(\\b(?:${pattern})\\b)`, 'gi');
-  const parts = text.split(regex);
+  const parts = useMemo(() => {
+    if (!highlightRegex || !text) return [text];
+    return text.split(highlightRegex);
+  }, [text, highlightRegex]);
 
   return (
     <div
       className="text-sm bg-muted/40 p-4 rounded-2xl border border-border/50 text-foreground/80 leading-relaxed font-serif shadow-inner group relative overflow-hidden transition-all hover:bg-muted/60"
-      onMouseEnter={() => { setIsHovered(true); translate(); }}
+      onMouseEnter={() => {
+        setIsHovered(true);
+        void translate();
+      }}
       onMouseLeave={() => setIsHovered(false)}
     >
       <div className="relative z-10 transition-all duration-300">
         {parts.map((part, j) =>
-          regex.test(part) ? <strong key={j} className="text-primary font-bold bg-primary/10 px-1 rounded">{part}</strong> : part
+          j % 2 === 1 ? (
+            <strong key={j} className="text-primary font-bold bg-primary/10 px-1 rounded">
+              {part}
+            </strong>
+          ) : (
+            part
+          ),
         )}
       </div>
 
@@ -98,7 +130,9 @@ function ContextSentence({
               <span className="w-1.5 h-1.5 bg-primary rounded-full animate-pulse" />
               {tgtLang === 'ru' ? 'Перевод...' : 'Translating...'}
             </span>
-          ) : translation}
+          ) : (
+            translation
+          )}
         </div>
       )}
 
@@ -106,7 +140,10 @@ function ContextSentence({
       <div className="mt-2.5 pt-2 border-t border-border/50 flex items-center justify-between">
         <div className="flex items-center gap-3">
           <button
-            onClick={(e) => { e.stopPropagation(); onToggleFavorite(); }}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleFavorite();
+            }}
             className="transition-all hover:scale-110"
             title={isFavorite ? 'Remove from favorites' : 'Set as favorite context'}
           >
@@ -117,17 +154,27 @@ function ContextSentence({
           </button>
           {onPlayAudio && (
             <button
-              onClick={(e) => { e.stopPropagation(); onPlayAudio(); }}
+              onClick={(e) => {
+                e.stopPropagation();
+                onPlayAudio();
+              }}
               className="text-muted-foreground/40 hover:text-primary transition-colors flex items-center justify-center p-0.5 relative"
               title="Play TTS"
               disabled={isGeneratingAudio}
             >
-              {isGeneratingAudio ? <Loader2 size={16} className="animate-spin text-primary/60" /> : <Volume2 size={16} className={isPlayingAudio ? 'text-emerald-500' : ''} />}
+              {isGeneratingAudio ? (
+                <Loader2 size={16} className="animate-spin text-primary/60" />
+              ) : (
+                <Volume2 size={16} className={isPlayingAudio ? 'text-emerald-500' : ''} />
+              )}
             </button>
           )}
           {onShowInText && (
             <button
-              onClick={(e) => { e.stopPropagation(); onShowInText(); }}
+              onClick={(e) => {
+                e.stopPropagation();
+                onShowInText();
+              }}
               className="flex items-center gap-1 text-[10px] font-sans text-primary/60 hover:text-primary transition-colors"
             >
               <BookOpen size={12} />
@@ -149,22 +196,27 @@ export function WordDetailPanel({ word, onClose, autoTranslate, onShowInText }: 
   const { language } = useLanguage();
   const {
     userData,
+    knownSet: knownWords,
+    trackedSet: trackedWords,
+    ignoredSet: ignoredWords,
+    importedSet: importedWords,
     toggleKnownWord,
     toggleIgnoredWord,
     toggleTrackedWord,
     updateWordMetadata,
-    deleteWord
+    deleteWord,
   } = useSharedUserData();
 
   const [newTag, setNewTag] = useState('');
   const [translation, setTranslation] = useState<string | null>(null);
   const [isTranslating, setIsTranslating] = useState(false);
-  const localAutoTranslate = true;
   const [translationError, setTranslationError] = useState<string | null>(null);
   const [stemTranslation, setStemTranslation] = useState<string | null>(null);
   const [contextPage, setContextPage] = useState(0);
-  const [synonyms, setSynonyms] = useState<{ word: string, translation?: string }[]>([]);
+  const [synonyms, setSynonyms] = useState<{ word: string; translation?: string }[]>([]);
   const [synonymsLoading, setSynonymsLoading] = useState(false);
+
+  const activeAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const stem = word?.stem || '';
   const metadata = (userData.wordMetadata?.[stem] || { tags: [], notes: '' }) as import('../hooks/useUserData').WordMetadata;
@@ -172,22 +224,49 @@ export function WordDetailPanel({ word, onClose, autoTranslate, onShowInText }: 
   const notes = metadata.notes || '';
   const favoriteContext = metadata.favoriteContext;
 
-  const knownWords = useMemo(() => new Set(userData.knownWords), [userData.knownWords]);
-  const trackedWords = useMemo(() => new Set(userData.trackedWords || []), [userData.trackedWords]);
-  const ignoredWords = useMemo(() => new Set(userData.ignoredWords || []), [userData.ignoredWords]);
+  // Build ONE Unicode-aware highlight RegExp per word instead of per-sentence,
+  // using Unicode letter/digit lookarounds so Cyrillic & accented words match!
+  const highlightRegex = useMemo(() => {
+    if (!word) return null;
+    const rawPatterns = Array.from(
+      new Set([word.displayForm, word.stem, ...Object.keys(word.forms || {})].filter(Boolean) as string[]),
+    ).sort((a, b) => b.length - a.length); // longest first so "хлеба" matches before "хлеб"
+    if (rawPatterns.length === 0) return null;
+    const escaped = rawPatterns.map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+    return new RegExp(`(?<![\\p{L}\\p{N}])(${escaped})(?![\\p{L}\\p{N}])`, 'giu');
+  }, [word]);
 
-  const isWordInDictionary = useMemo(() => {
-    return knownWords.has(stem) || trackedWords.has(stem) || ignoredWords.has(stem) || (userData.importedWords && userData.importedWords.includes(stem));
-  }, [stem, knownWords, trackedWords, ignoredWords, userData.importedWords]);
+  const sortedForms = useMemo(
+    () => (word ? Object.entries(word.forms || {}).sort(([, a], [, b]) => b - a) : []),
+    [word],
+  );
 
-  // Handle Reset context page when word changes
+  const isWordInDictionary = useMemo(
+    () => knownWords.has(stem) || trackedWords.has(stem) || ignoredWords.has(stem) || importedWords.has(stem),
+    [stem, knownWords, trackedWords, ignoredWords, importedWords],
+  );
+
   useEffect(() => {
     setContextPage(0);
     setSynonyms([]);
     setImageResults([]);
     setIsSearchingImage(false);
     setStemTranslation(null);
+    if (activeAudioRef.current) {
+      activeAudioRef.current.pause();
+      activeAudioRef.current = null;
+      setPlayingAudio(null);
+    }
   }, [stem]);
+
+  useEffect(() => {
+    return () => {
+      if (activeAudioRef.current) {
+        activeAudioRef.current.pause();
+        activeAudioRef.current = null;
+      }
+    };
+  }, []);
 
   const [imageResults, setImageResults] = useState<string[]>([]);
   const [isSearchingImage, setIsSearchingImage] = useState(false);
@@ -196,6 +275,8 @@ export function WordDetailPanel({ word, onClose, autoTranslate, onShowInText }: 
 
   const [generatingAudio, setGeneratingAudio] = useState<string | null>(null);
   const [playingAudio, setPlayingAudio] = useState<string | null>(null);
+
+  const srcLangCode = toIsoLang(userData.targetLanguage);
 
   const handleSearchImages = async (ignoreTerm = false) => {
     if (!word) return;
@@ -207,24 +288,17 @@ export function WordDetailPanel({ word, onClose, autoTranslate, onShowInText }: 
     setImageResults([]);
     try {
       localStorage.setItem('vocabcurve-imageModifier', modifier);
-      const srcLangMap: Record<string, string> = { german: 'de', spanish: 'es', polish: 'pl', english: 'en', russian: 'ru' };
-      const srcLangCode = srcLangMap[userData.targetLanguage] || 'de';
-
-      const queryWord = ignoreTerm ? modifier : (modifier ? `${word.stem} ${modifier}` : word.stem);
+      const queryWord = ignoreTerm ? modifier : modifier ? `${word.stem} ${modifier}` : word.stem;
 
       const res = await fetch('http://localhost:8000/api/images/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ word: queryWord, lang: srcLangCode })
+        body: JSON.stringify({ word: queryWord, lang: srcLangCode }),
       });
       const data = await res.json();
-      if (data.images && data.images.length > 0) {
-        setImageResults(data.images);
-      } else {
-        setImageResults([]);
-      }
+      setImageResults(Array.isArray(data.images) ? data.images : []);
     } catch (e) {
-      console.error("Failed to search images", e);
+      console.error('Failed to search images', e);
     } finally {
       setIsSearchingImage(false);
     }
@@ -234,13 +308,10 @@ export function WordDetailPanel({ word, onClose, autoTranslate, onShowInText }: 
     if (!word) return;
     setSavingImageUrl(url);
     try {
-      const srcLangMap: Record<string, string> = { german: 'de', spanish: 'es', polish: 'pl', english: 'en', russian: 'ru' };
-      const srcLangCode = srcLangMap[userData.targetLanguage] || 'de';
-
       const res = await fetch('http://localhost:8000/api/images/save', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: url, word: word.stem, lang: srcLangCode })
+        body: JSON.stringify({ url, word: word.stem, lang: srcLangCode }),
       });
       const data = await res.json();
       if (data.status === 'success' && data.filename) {
@@ -248,133 +319,124 @@ export function WordDetailPanel({ word, onClose, autoTranslate, onShowInText }: 
         setImageResults([]);
       }
     } catch (e) {
-      console.error("Failed to save image", e);
+      console.error('Failed to save image', e);
     } finally {
       setSavingImageUrl(null);
     }
   };
 
+  const examples = word?.examples || [];
+  const effectiveFavorite =
+    favoriteContext || (examples.length > 0 ? getExampleText(examples[0]) : '');
+
   const handlePlayAudio = async (textToSpeak: string, isContext: boolean) => {
-    const audioField = isContext ? 'audioContext' : 'audioWord';
-    let audioFile = isContext ? metadata.audioContext : metadata.audioWord;
+    if (activeAudioRef.current) {
+      activeAudioRef.current.pause();
+      activeAudioRef.current = null;
+      setPlayingAudio(null);
+    }
+
+    // Only reuse metadata.audioWord for the headword, or metadata.audioContext
+    // if playing the exact favorite/primary context sentence! Otherwise ask
+    // /api/tts, which caches on disk by (stem, md5(text), voice) in <1ms.
+    let audioFile: string | undefined;
+    if (!isContext) {
+      audioFile = metadata.audioWord;
+    } else if (textToSpeak === effectiveFavorite && metadata.audioContext) {
+      audioFile = metadata.audioContext;
+    }
 
     if (!audioFile) {
       setGeneratingAudio(textToSpeak);
       try {
-        const srcLangMap: Record<string, string> = { german: 'de', spanish: 'es', polish: 'pl', english: 'en', russian: 'ru' };
-        const srcLangCode = srcLangMap[userData.targetLanguage] || 'de';
         const selectedVoice = userData.ttsVoices?.[srcLangCode];
-
         const res = await fetch('http://localhost:8000/api/tts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: textToSpeak, stem: stem, lang: srcLangCode, context: isContext, voice: selectedVoice || null })
+          body: JSON.stringify({
+            text: textToSpeak,
+            stem,
+            lang: srcLangCode,
+            context: isContext,
+            voice: selectedVoice || null,
+          }),
         });
         const data = await res.json();
         if (data.status === 'success' && data.filename) {
           audioFile = data.filename;
-          updateWordMetadata(stem, { ...metadata, [audioField]: data.filename });
+          if (!isContext) {
+            updateWordMetadata(stem, { ...metadata, audioWord: data.filename });
+          } else if (textToSpeak === effectiveFavorite) {
+            updateWordMetadata(stem, { ...metadata, audioContext: data.filename });
+          }
         } else {
-          console.error("Failed to generate TTS:", data.message);
+          console.error('Failed to generate TTS:', data.message);
         }
-      } catch (e) { console.error(e); }
-      finally { setGeneratingAudio(null); }
+      } catch (e) {
+        console.error(e);
+      } finally {
+        setGeneratingAudio(null);
+      }
     }
 
     if (audioFile) {
-      const srcLangMap: Record<string, string> = { german: 'de', spanish: 'es', polish: 'pl', english: 'en', russian: 'ru' };
-      const srcLangCode = srcLangMap[userData.targetLanguage] || 'de';
       const audio = new Audio(`http://localhost:8000/userimages/${srcLangCode}/${audioFile}`);
+      activeAudioRef.current = audio;
       setPlayingAudio(textToSpeak);
-      audio.onended = () => setPlayingAudio(null);
-      audio.play().catch(e => {
-        console.error("Audio play failed, clearing metadata so it can be regenerated:", e);
+      audio.onended = () => {
+        if (activeAudioRef.current === audio) activeAudioRef.current = null;
         setPlayingAudio(null);
-        // Clear broken metadata link
+      };
+      audio.play().catch((e) => {
+        console.error('Audio play failed, clearing metadata so it can be regenerated:', e);
+        if (activeAudioRef.current === audio) activeAudioRef.current = null;
+        setPlayingAudio(null);
         const currentData = { ...metadata };
-        if (isContext) currentData.audioContext = undefined;
-        else currentData.audioWord = undefined;
+        if (isContext && textToSpeak === effectiveFavorite) currentData.audioContext = undefined;
+        else if (!isContext) currentData.audioWord = undefined;
         updateWordMetadata(stem, currentData);
       });
     }
   };
 
-  const fetchYandexData = useCallback(async (wordToTranslate: VocabularyWord) => {
-    setIsTranslating(true);
-    setSynonymsLoading(true);
-    setTranslationError(null);
-    setStemTranslation(null);
-
-    try {
-      const srcLangMap: Record<string, string> = { german: 'de', spanish: 'es', polish: 'pl', english: 'en', russian: 'ru' };
-      const srcLangCode = srcLangMap[userData.targetLanguage] || 'de';
-      const tgtLangCode = language;
-
-      if (!userData.yandexApiKey) {
-        setTranslationError('Yandex API Key is missing in settings.');
-        return;
-      }
-
-      // 1. Fetch Main Word Translation and Synonyms
-      const trText = wordToTranslate.displayForm || wordToTranslate.stem;
-      const url = `https://dictionary.yandex.net/api/v1/dicservice.json/lookup?key=${userData.yandexApiKey}&lang=${srcLangCode}-${tgtLangCode}&text=${encodeURIComponent(trText)}`;
-
-      const res = await fetch(url);
-      const json = await res.json();
-
-      let newSynonyms: { word: string, translation: string }[] = [];
-      let mainTr: string | null = null;
-
-      if (json.def && json.def.length > 0) {
-        // Collect translations and their source-synonyms
-        json.def.forEach((def: any) => {
-          if (def.tr && def.tr.length > 0) {
-            if (!mainTr) mainTr = def.tr[0].text; // The very first translation
-
-            def.tr.forEach((trItem: any) => {
-              if (trItem.mean && Array.isArray(trItem.mean)) {
-                trItem.mean.forEach((mItem: any) => {
-                  if (!newSynonyms.find(s => s.word === mItem.text)) {
-                    newSynonyms.push({ word: mItem.text, translation: trItem.text });
-                  }
-                });
-              }
-            });
-          }
-        });
-      }
-
-      if (localAutoTranslate) setTranslation(mainTr);
-      setSynonyms(newSynonyms.slice(0, 10)); // keep up to 10 synonyms
-
-      // 2. Fetch Stem (only if we need a translation and stem is different)
-      if (localAutoTranslate && wordToTranslate.stem && wordToTranslate.stem.toLowerCase() !== trText.toLowerCase()) {
-        const stemUrl = `https://dictionary.yandex.net/api/v1/dicservice.json/lookup?key=${userData.yandexApiKey}&lang=${srcLangCode}-${tgtLangCode}&text=${encodeURIComponent(wordToTranslate.stem)}`;
-        const sRes = await fetch(stemUrl);
-        const sJson = await sRes.json();
-        if (sJson.def && sJson.def.length > 0 && sJson.def[0].tr && sJson.def[0].tr.length > 0) {
-          setStemTranslation(sJson.def[0].tr[0].text);
-        }
-      }
-
-    } catch (err: any) {
-      setTranslationError('Network error connecting to Yandex API');
-    } finally {
-      setIsTranslating(false);
-      setSynonymsLoading(false);
-    }
-  }, [userData.targetLanguage, language, userData.yandexApiKey, localAutoTranslate]);
-
   useEffect(() => {
-    if (word) {
-      fetchYandexData(word);
-    } else {
+    if (!word) {
       setTranslation(null);
       setTranslationError(null);
       setStemTranslation(null);
       setSynonyms([]);
+      return;
     }
-  }, [word, fetchYandexData]);
+
+    let alive = true;
+    setIsTranslating(true);
+    setSynonymsLoading(true);
+    setTranslationError(null);
+
+    lookupWordDetails(
+      word.displayForm || word.stem,
+      word.stem,
+      userData.targetLanguage,
+      language,
+      userData.yandexApiKey,
+    )
+      .then((res) => {
+        if (!alive) return;
+        setTranslation(res.mainTranslation);
+        setStemTranslation(res.stemTranslation);
+        setSynonyms(res.synonyms);
+        setTranslationError(res.error);
+      })
+      .finally(() => {
+        if (!alive) return;
+        setIsTranslating(false);
+        setSynonymsLoading(false);
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, [word, userData.targetLanguage, language, userData.yandexApiKey]);
 
   const handleAddTag = (e: React.FormEvent) => {
     e.preventDefault();
@@ -387,7 +449,7 @@ export function WordDetailPanel({ word, onClose, autoTranslate, onShowInText }: 
   };
 
   const removeTag = (tagToRemove: string) => {
-    updateWordMetadata(stem, { tags: tags.filter(t => t !== tagToRemove), notes });
+    updateWordMetadata(stem, { tags: tags.filter((t) => t !== tagToRemove), notes });
   };
 
   const handleNoteChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -398,25 +460,23 @@ export function WordDetailPanel({ word, onClose, autoTranslate, onShowInText }: 
 
   const toggleFavoriteContext = (contextText: string) => {
     const newFav = favoriteContext === contextText ? undefined : contextText;
-    updateWordMetadata(stem, { ...metadata, favoriteContext: newFav });
+    updateWordMetadata(stem, { ...metadata, favoriteContext: newFav, audioContext: undefined });
   };
 
   const getSourceLabel = (sourceId: string) => {
-    const regItem = userData.registry.find(r => r.id === sourceId);
+    const regItem = userData.registry.find((r) => r.id === sourceId);
     if (regItem) return regItem.label;
-    return sourceId
-      .replace(/\.(docx|pdf|md|txt|json)$/i, '')
-      .replace(/^youtube-/, '');
+    return sourceId.replace(/\.(docx|pdf|md|txt|json)$/i, '').replace(/^youtube-/, '');
   };
 
   if (!word) return null;
 
-  const examples = word.examples || [];
   const totalContextPages = Math.max(1, Math.ceil(examples.length / CONTEXTS_PER_PAGE));
   const currentContexts = examples.slice(contextPage * CONTEXTS_PER_PAGE, (contextPage + 1) * CONTEXTS_PER_PAGE);
 
-  // If no favoriteContext is set, default to first example
-  const effectiveFavorite = favoriteContext || (examples.length > 0 ? ((examples[0] as any).text || (typeof examples[0] === 'string' ? examples[0] : '')) : '');
+  const rawHeadword = getMostFrequentForm(word.forms, word.displayForm || word.stem);
+  const langStr = userData.targetLanguage || '';
+  const displayHeadword = word.pos === 'Noun' ? formatNounCapitalization(rawHeadword, langStr) : rawHeadword;
 
   return (
     <div className="w-full h-full bg-card flex flex-col relative animate-in slide-in-from-right duration-300 overflow-y-auto custom-scrollbar">
@@ -425,33 +485,30 @@ export function WordDetailPanel({ word, onClose, autoTranslate, onShowInText }: 
           <div className="flex justify-between items-start gap-6">
             <div className="min-w-0 flex-1">
               <h3 className="text-4xl sm:text-5xl font-serif text-foreground tracking-tight break-words leading-tight flex flex-wrap items-center gap-4">
-                {(() => {
-                  const rawWord = Object.entries(word.forms).sort((a, b) => b[1] - a[1])[0]?.[0] || word.displayForm || word.stem;
-                  const langStr = userData.targetLanguage || '';
-                  const displayWord = word.pos === 'Noun' ? formatNounCapitalization(rawWord, langStr) : rawWord;
-                  return (
-                    <>
-                      {displayWord}
-                      <button
-                        onClick={(e) => { e.stopPropagation(); handlePlayAudio(rawWord, false); }}
-                        className="text-muted-foreground/30 hover:text-primary transition-colors p-1 translate-y-1"
-                        disabled={generatingAudio === rawWord}
-                        title="Play TTS"
-                      >
-                        {generatingAudio === rawWord ? <Loader2 size={24} className="animate-spin text-primary/60" /> : <Volume2 size={24} className={playingAudio === rawWord ? 'text-emerald-500' : ''} />}
-                      </button>
-                    </>
-                  );
-                })()}
+                {displayHeadword}
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handlePlayAudio(rawHeadword, false);
+                  }}
+                  className="text-muted-foreground/30 hover:text-primary transition-colors p-1 translate-y-1"
+                  disabled={generatingAudio === rawHeadword}
+                  title="Play TTS"
+                >
+                  {generatingAudio === rawHeadword ? (
+                    <Loader2 size={24} className="animate-spin text-primary/60" />
+                  ) : (
+                    <Volume2 size={24} className={playingAudio === rawHeadword ? 'text-emerald-500' : ''} />
+                  )}
+                </button>
               </h3>
 
-              {/* Main word translation (Serif, matching the main word & synonyms) */}
               {(translation || isTranslating || translationError) && (
                 <div className="text-[22px] font-serif text-foreground/90 -mt-1 font-medium tracking-wide leading-relaxed">
                   {isTranslating ? (
                     <span className="opacity-40">translating...</span>
                   ) : translationError ? (
-                    <span className="text-red-500/60">{translationError}</span>
+                    <span className="text-red-500/60 text-sm font-sans">{translationError}</span>
                   ) : (
                     <span>{translation}</span>
                   )}
@@ -463,7 +520,13 @@ export function WordDetailPanel({ word, onClose, autoTranslate, onShowInText }: 
               {isWordInDictionary && (
                 <button
                   onClick={() => {
-                    if (window.confirm(language === 'ru' ? 'Вы уверены, что хотите удалить это слово из словаря?' : 'Are you sure you want to delete this word from the dictionary?')) {
+                    if (
+                      window.confirm(
+                        language === 'ru'
+                          ? 'Вы уверены, что хотите удалить это слово из словаря?'
+                          : 'Are you sure you want to delete this word from the dictionary?',
+                      )
+                    ) {
                       deleteWord(stem);
                       onClose();
                     }
@@ -483,71 +546,90 @@ export function WordDetailPanel({ word, onClose, autoTranslate, onShowInText }: 
             </div>
           </div>
           <p className="text-foreground/70 font-mono text-base tracking-wider uppercase flex items-center gap-2">
-            <span>STEM: {(() => {
-              const langStr = userData.targetLanguage || '';
-              const capStem = word.pos === 'Noun' ? formatNounCapitalization(word.stem, langStr) : word.stem;
-              const art = word.article || getArticle(word.stem, word.pos || '', langStr);
-              return art ? `${art} ${capStem}` : capStem;
-            })()}</span>
+            <span>
+              STEM:{' '}
+              {(() => {
+                const capStem = word.pos === 'Noun' ? formatNounCapitalization(word.stem, langStr) : word.stem;
+                const art = word.article || getArticle(word.stem, word.pos || '', langStr);
+                return art ? `${art} ${capStem}` : capStem;
+              })()}
+            </span>
             {stemTranslation && (
-              <span className="text-xs text-muted-foreground/60 not-italic font-sans lowercase">
-                ({stemTranslation})
-              </span>
+              <span className="text-xs text-muted-foreground/60 not-italic font-sans lowercase">({stemTranslation})</span>
             )}
           </p>
 
-
           {/* Synonyms */}
-          <div className="mt-4 flex flex-wrap items-center gap-3 min-h-[2rem]">
-
-            {synonymsLoading ? (
-              <span className="text-sm text-muted-foreground/40 animate-pulse">{language === 'ru' ? 'загрузка...' : 'loading...'}</span>
-            ) : synonyms.length > 0 ? (
-              <div className="flex flex-wrap gap-x-4 gap-y-2">
-                {synonyms.map((s, idx) => (
-                  <div key={idx} className="flex flex-col">
-                    <span className="text-lg text-foreground/90 font-serif tracking-wide group relative cursor-help">
-                      {s.word}
-                      {s.translation && autoTranslate && (
-                        <span className="block text-[11px] font-sans text-muted-foreground/60 -mt-1">
-                          {s.translation}
-                        </span>
-                      )}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <span className="text-xs text-muted-foreground/30">{language === 'ru' ? 'синонимов не найдено' : 'no synonyms found'}</span>
-            )}
-          </div>
+          {(synonymsLoading || synonyms.length > 0 || userData.yandexApiKey) && (
+            <div className="mt-4 flex flex-wrap items-center gap-3 min-h-[2rem]">
+              {synonymsLoading ? (
+                <span className="text-sm text-muted-foreground/40 animate-pulse">
+                  {language === 'ru' ? 'загрузка...' : 'loading...'}
+                </span>
+              ) : synonyms.length > 0 ? (
+                <div className="flex flex-wrap gap-x-4 gap-y-2">
+                  {synonyms.map((s, idx) => (
+                    <div key={idx} className="flex flex-col">
+                      <span className="text-lg text-foreground/90 font-serif tracking-wide group relative cursor-help">
+                        {s.word}
+                        {s.translation && autoTranslate && (
+                          <span className="block text-[11px] font-sans text-muted-foreground/60 -mt-1">{s.translation}</span>
+                        )}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <span className="text-xs text-muted-foreground/30">
+                  {language === 'ru' ? 'синонимов не найдено' : 'no synonyms found'}
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="flex gap-2 mb-6">
           <button
             onClick={() => toggleKnownWord(stem)}
-            className={`flex-1 flex items-center justify-center gap-2 px-3 py-3 rounded-xl text-[10px] font-bold transition-all border tracking-[0.1em] uppercase ${knownWords.has(stem)
-              ? 'bg-emerald-500 text-primary-foreground border-emerald-500 shadow-lg shadow-emerald-500/10'
-              : 'bg-muted/50 text-muted-foreground border-border/50 hover:border-border/80'
-              }`}
+            className={`flex-1 flex items-center justify-center gap-2 px-3 py-3 rounded-xl text-[10px] font-bold transition-all border tracking-[0.1em] uppercase ${
+              knownWords.has(stem)
+                ? 'bg-emerald-500 text-primary-foreground border-emerald-500 shadow-lg shadow-emerald-500/10'
+                : 'bg-muted/50 text-muted-foreground border-border/50 hover:border-border/80'
+            }`}
           >
-            <Check size={14} /> {knownWords.has(stem) ? (language === 'ru' ? 'Изучено' : 'Known') : (language === 'ru' ? 'Знаю' : 'Known')}
+            <Check size={14} />{' '}
+            {knownWords.has(stem)
+              ? language === 'ru'
+                ? 'Изучено'
+                : 'Known'
+              : language === 'ru'
+                ? 'Знаю'
+                : 'Known'}
           </button>
           <button
             onClick={() => toggleTrackedWord(stem)}
-            className={`flex-1 flex items-center justify-center gap-2 px-3 py-3 rounded-xl text-[10px] font-bold transition-all border tracking-[0.1em] uppercase ${trackedWords.has(stem)
-              ? 'bg-blue-500 text-primary-foreground border-blue-500 shadow-lg shadow-blue-500/10'
-              : 'bg-muted/50 text-muted-foreground border-border/50 hover:border-border/80'
-              }`}
+            className={`flex-1 flex items-center justify-center gap-2 px-3 py-3 rounded-xl text-[10px] font-bold transition-all border tracking-[0.1em] uppercase ${
+              trackedWords.has(stem)
+                ? 'bg-blue-500 text-primary-foreground border-blue-500 shadow-lg shadow-blue-500/10'
+                : 'bg-muted/50 text-muted-foreground border-border/50 hover:border-border/80'
+            }`}
           >
-            <Target size={14} /> {trackedWords.has(stem) ? (language === 'ru' ? 'Слежу' : 'Tracked') : (language === 'ru' ? 'Отслеживать' : 'Track')}
+            <Target size={14} />{' '}
+            {trackedWords.has(stem)
+              ? language === 'ru'
+                ? 'Слежу'
+                : 'Tracked'
+              : language === 'ru'
+                ? 'Отслеживать'
+                : 'Track'}
           </button>
           <button
             onClick={() => toggleIgnoredWord(stem)}
-            className={`px-3 py-3 rounded-xl text-[10px] font-bold transition-all border tracking-[0.1em] uppercase ${ignoredWords.has(stem)
-              ? 'bg-rose-500 text-primary-foreground border-rose-500 shadow-lg shadow-rose-500/10'
-              : 'bg-muted/50 text-muted-foreground border-border/50 hover:border-border/80'
-              }`}
+            className={`px-3 py-3 rounded-xl text-[10px] font-bold transition-all border tracking-[0.1em] uppercase ${
+              ignoredWords.has(stem)
+                ? 'bg-rose-500 text-primary-foreground border-rose-500 shadow-lg shadow-rose-500/10'
+                : 'bg-muted/50 text-muted-foreground border-border/50 hover:border-border/80'
+            }`}
           >
             <Ban size={14} />
           </button>
@@ -583,10 +665,7 @@ export function WordDetailPanel({ word, onClose, autoTranslate, onShowInText }: 
             {metadata.image ? (
               <div className="rounded-lg overflow-hidden border border-border/50 relative bg-muted/50 flex items-center justify-center min-h-[120px]">
                 <img
-                  src={`http://localhost:8000/userimages/${(() => {
-                    const srcLangMap: Record<string, string> = { german: 'de', spanish: 'es', polish: 'pl', english: 'en', russian: 'ru' };
-                    return srcLangMap[userData.targetLanguage] || 'de';
-                  })()}/${metadata.image}`}
+                  src={`http://localhost:8000/userimages/${srcLangCode}/${metadata.image}`}
                   className="max-w-full max-h-48 object-contain"
                   alt={stem}
                 />
@@ -596,7 +675,7 @@ export function WordDetailPanel({ word, onClose, autoTranslate, onShowInText }: 
                 {!imageResults.length && !isSearchingImage && (
                   <div className="flex flex-col gap-2">
                     <button
-                      onClick={() => handleSearchImages(false)}
+                      onClick={() => void handleSearchImages(false)}
                       className="w-full flex justify-center items-center gap-2 py-3 border border-dashed border-border text-muted-foreground/60 hover:text-primary hover:border-primary/50 hover:bg-primary/5 transition-all rounded-lg text-sm font-medium"
                     >
                       <ImageIcon size={16} />
@@ -607,13 +686,13 @@ export function WordDetailPanel({ word, onClose, autoTranslate, onShowInText }: 
                         type="text"
                         placeholder={language === 'ru' ? 'Модификатор (напр. meme, fail, cartoon)' : 'Modifier (e.g. meme, fail, cartoon)'}
                         value={imageModifier}
-                        onChange={e => setImageModifier(e.target.value)}
-                        onKeyDown={e => e.key === 'Enter' && handleSearchImages(false)}
+                        onChange={(e) => setImageModifier(e.target.value)}
+                        onKeyDown={(e) => e.key === 'Enter' && void handleSearchImages(false)}
                         className="flex-1 min-w-0 bg-background border border-border rounded-lg px-3 py-2 text-xs outline-none focus:ring-1 focus:ring-primary/50 transition-all placeholder:text-muted-foreground/40"
                       />
                       <button
                         type="button"
-                        onClick={() => handleSearchImages(true)}
+                        onClick={() => void handleSearchImages(true)}
                         title={language === 'ru' ? 'Искать только введенный текст (без слова)' : 'Search only entered text (without word)'}
                         className="px-3 bg-muted/50 border border-border/50 rounded-lg text-muted-foreground/60 hover:text-primary hover:border-primary/50 transition-all flex justify-center items-center shrink-0"
                       >
@@ -635,7 +714,7 @@ export function WordDetailPanel({ word, onClose, autoTranslate, onShowInText }: 
                     {imageResults.map((url, idx) => (
                       <button
                         key={idx}
-                        onClick={() => handleSaveImage(url)}
+                        onClick={() => void handleSaveImage(url)}
                         disabled={savingImageUrl !== null}
                         className="relative group overflow-hidden rounded-lg border border-border/50 hover:border-primary transition-all aspect-square bg-muted/30"
                       >
@@ -664,7 +743,7 @@ export function WordDetailPanel({ word, onClose, autoTranslate, onShowInText }: 
             <TagIcon size={12} /> Tags
           </h4>
           <div className="flex flex-wrap gap-2 mb-4">
-            {tags.map(tag => (
+            {tags.map((tag) => (
               <span
                 key={tag}
                 className="bg-primary/10 text-primary border border-primary/20 px-2 py-1 rounded text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5 group hover:bg-primary/20 transition-all"
@@ -679,9 +758,9 @@ export function WordDetailPanel({ word, onClose, autoTranslate, onShowInText }: 
           <form onSubmit={handleAddTag} className="relative">
             <input
               type="text"
-              placeholder={language === 'ru' ? 'Добавить тег...' : "Add tag..."}
+              placeholder={language === 'ru' ? 'Добавить тег...' : 'Add tag...'}
               value={newTag}
-              onChange={e => setNewTag(e.target.value)}
+              onChange={(e) => setNewTag(e.target.value)}
               className="w-full bg-muted/50 border border-border/50 rounded-xl px-4 py-3 text-xs text-foreground placeholder:text-muted-foreground/40 focus:outline-none focus:border-primary/30 transition-all pr-12"
             />
             <button type="submit" className="absolute right-3 top-1/2 -translate-y-1/2 text-primary/40 hover:text-primary transition-colors">
@@ -693,14 +772,12 @@ export function WordDetailPanel({ word, onClose, autoTranslate, onShowInText }: 
         <div className="mb-6">
           <h4 className="text-[10px] font-bold text-muted-foreground/60 uppercase tracking-[0.2em] mb-4">Forms</h4>
           <div className="grid grid-cols-1 gap-2">
-            {Object.entries(word.forms)
-              .sort(([, a], [, b]) => b - a)
-              .map(([form, count]) => (
-                <div key={form} className="flex justify-between items-center bg-muted/30 px-4 py-2.5 rounded-xl border border-border/50 group hover:bg-muted/50 transition-all">
-                  <span className="text-sm text-muted-foreground font-serif">{form}</span>
-                  <span className="text-[10px] font-mono text-muted-foreground/60 lowercase">{count} occ.</span>
-                </div>
-              ))}
+            {sortedForms.map(([form, count]) => (
+              <div key={form} className="flex justify-between items-center bg-muted/30 px-4 py-2.5 rounded-xl border border-border/50 group hover:bg-muted/50 transition-all">
+                <span className="text-sm text-muted-foreground font-serif">{form}</span>
+                <span className="text-[10px] font-mono text-muted-foreground/60 lowercase">{count} occ.</span>
+              </div>
+            ))}
           </div>
         </div>
 
@@ -713,7 +790,7 @@ export function WordDetailPanel({ word, onClose, autoTranslate, onShowInText }: 
             value={notes}
             onChange={handleNoteChange}
             rows={1}
-            placeholder={language === 'ru' ? 'Ваши заметки о слове...' : "Add personal notes..."}
+            placeholder={language === 'ru' ? 'Ваши заметки о слове...' : 'Add personal notes...'}
             className="w-full bg-muted/50 border border-border/50 rounded-xl p-4 text-sm text-muted-foreground placeholder:text-muted-foreground/40 focus:outline-none focus:border-primary/30 transition-all resize-none leading-relaxed font-serif shadow-inner overflow-hidden"
           />
         </div>
@@ -725,15 +802,17 @@ export function WordDetailPanel({ word, onClose, autoTranslate, onShowInText }: 
               {totalContextPages > 0 && (
                 <div className="flex items-center gap-2 text-xs text-muted-foreground">
                   <button
-                    onClick={() => setContextPage(p => Math.max(0, p - 1))}
+                    onClick={() => setContextPage((p) => Math.max(0, p - 1))}
                     disabled={contextPage === 0}
                     className="p-0.5 hover:text-foreground disabled:opacity-30 transition-colors"
                   >
                     <ChevronLeft size={14} />
                   </button>
-                  <span className="font-mono text-[11px] min-w-[3ch] text-center">{contextPage + 1} / {totalContextPages}</span>
+                  <span className="font-mono text-[11px] min-w-[3ch] text-center">
+                    {contextPage + 1} / {totalContextPages}
+                  </span>
                   <button
-                    onClick={() => setContextPage(p => Math.min(totalContextPages - 1, p + 1))}
+                    onClick={() => setContextPage((p) => Math.min(totalContextPages - 1, p + 1))}
                     disabled={contextPage === totalContextPages - 1}
                     className="p-0.5 hover:text-foreground disabled:opacity-30 transition-colors"
                   >
@@ -744,27 +823,32 @@ export function WordDetailPanel({ word, onClose, autoTranslate, onShowInText }: 
             </div>
             <div className="flex flex-col gap-3 pb-12">
               {currentContexts.map((ex, i) => {
-                const text = (ex as any).text || (typeof ex === 'string' ? ex : '');
-                const source = (ex as any).source || null;
-                const allForms = Object.keys(word.forms || {});
+                const text = getExampleText(ex);
+                const source = typeof ex === 'object' && ex !== null && 'source' in ex ? (ex.source ?? null) : null;
                 const isFav = text === effectiveFavorite;
                 return (
                   <ContextSentence
                     key={contextPage * CONTEXTS_PER_PAGE + i}
                     text={text}
                     source={source}
-                    patterns={[word.displayForm, word.stem, ...allForms].filter(Boolean)}
+                    highlightRegex={highlightRegex}
                     srcLang={userData.targetLanguage}
                     tgtLang={language}
                     getSourceLabel={getSourceLabel}
                     isFavorite={isFav}
                     onToggleFavorite={() => toggleFavoriteContext(text)}
-                    onPlayAudio={() => handlePlayAudio(text, true)}
+                    onPlayAudio={() => void handlePlayAudio(text, true)}
                     isGeneratingAudio={generatingAudio === text}
                     isPlayingAudio={playingAudio === text}
-                    onShowInText={onShowInText ? () => onShowInText(text, source || '') : () => {
-                      window.dispatchEvent(new CustomEvent('vocabcurve:show-in-text', { detail: { sentence: text, source: source || '' } }));
-                    }}
+                    onShowInText={
+                      onShowInText
+                        ? () => onShowInText(text, source || '')
+                        : () => {
+                            window.dispatchEvent(
+                              new CustomEvent('vocabcurve:show-in-text', { detail: { sentence: text, source: source || '' } }),
+                            );
+                          }
+                    }
                   />
                 );
               })}

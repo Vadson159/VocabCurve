@@ -70,7 +70,10 @@ let SOURCES: TextSource[] = [];
 if (existsSync(userDataPath)) {
   try {
     const userData = JSON.parse(readFileSync(userDataPath, "utf-8"));
-    const lang = process.argv[process.argv.indexOf("--lang") + 1] || userData.targetLanguage || "english";
+    const langFlagIndex = process.argv.indexOf("--lang");
+    const lang = (langFlagIndex !== -1 ? process.argv[langFlagIndex + 1] : undefined)
+      || userData.targetLanguage
+      || "english";
     SOURCES = (userData.registries && userData.registries[lang]) ? userData.registries[lang] : (userData.registry || []);
     console.log(`Processing language: ${lang} (${SOURCES.length} sources)`);
   } catch (e) {
@@ -114,14 +117,12 @@ function getStemSet(analysis: AnalysisResult): Set<string> {
 }
 
 function computeCoverage(
-  source: AnalysisResult,
+  sourceStems: Set<string>,
   sourceInfo: TextSource,
   target: AnalysisResult,
+  targetStems: Set<string>,
   targetInfo: TextSource,
 ): CoveragePair {
-  const sourceStems = getStemSet(source);
-  const targetStems = getStemSet(target);
-
   let covered = 0;
   const bridge: CoveragePair["bridgeWords"] = [];
 
@@ -177,15 +178,19 @@ const texts: TextSummary[] = analyses.map(({ source, data }) => ({
 }));
 
 // ── Coverage matrix (N×N) ──
+// Build each text's stem set once and reuse it across every pair.
+const stemSets = analyses.map(({ data }) => getStemSet(data));
+
 const coverage: CoveragePair[] = [];
 for (let i = 0; i < analyses.length; i++) {
   for (let j = 0; j < analyses.length; j++) {
     if (i === j) continue;
     coverage.push(
       computeCoverage(
-        analyses[i].data,
+        stemSets[i],
         analyses[i].source,
         analyses[j].data,
+        stemSets[j],
         analyses[j].source,
       ),
     );
@@ -203,7 +208,7 @@ const ladderSteps = analyses.map(({ source, data }, idx) => {
 
   let coverageOfNext: number | null = null;
   if (idx < analyses.length - 1) {
-    const nextStems = getStemSet(analyses[idx + 1].data);
+    const nextStems = stemSets[idx + 1];
     let covered = 0;
     for (const stem of nextStems) {
       if (cumulativeStems.has(stem)) covered++;
@@ -221,6 +226,9 @@ const ladderSteps = analyses.map(({ source, data }, idx) => {
 });
 
 // ── Global Dictionary (Merged Context) ──
+// The UI paginates three contexts at a time; 500 stored per word was mostly
+// dead weight in a file the browser has to parse on every load.
+const MAX_EXAMPLES = 60;
 const globalDictionary: Record<string, any> = {};
 
 for (const { data, source } of analyses) {
@@ -232,7 +240,7 @@ for (const { data, source } of analyses) {
         forms: { ...w.forms },
         totalCount: w.totalCount,
         pos: w.pos,
-        examples: [...(w.examples || [])],
+        examples: (w.examples || []).slice(0, MAX_EXAMPLES),
         sections: [{ sourceId: source.id, indexes: [...w.sections] }]
       };
     } else {
@@ -242,9 +250,11 @@ for (const { data, source } of analyses) {
       for (const [f, c] of Object.entries(w.forms)) {
         g.forms[f] = (g.forms[f] || 0) + (c as number);
       }
-      if (w.examples && w.examples.length > 0) {
-        g.examples.push(...w.examples);
-        if (g.examples.length > 500) g.examples = g.examples.slice(0, 500);
+      if (w.examples && w.examples.length > 0 && g.examples.length < MAX_EXAMPLES) {
+        for (const ex of w.examples) {
+          if (g.examples.length >= MAX_EXAMPLES) break;
+          g.examples.push(ex);
+        }
       }
       // Track sections per source
       g.sections.push({ sourceId: source.id, indexes: [...w.sections] });
@@ -265,7 +275,9 @@ const result: ComparisonResult = {
 
 const outputPath = resolve("./cache/comparison.json");
 mkdirSync(dirname(outputPath), { recursive: true });
-writeFileSync(outputPath, JSON.stringify(result, null, 2), "utf-8");
+// Written minified: nothing reads this by hand, and the indentation cost the
+// browser roughly a third of the bytes it had to download and parse.
+writeFileSync(outputPath, JSON.stringify(result), "utf-8");
 
 console.log(`\n✓ Comparison complete (${validSources.length} texts)`);
 for (const t of texts) {

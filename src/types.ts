@@ -90,6 +90,8 @@ export interface SectionStats {
   cumulativeUniqueStems: number;
   /** The actual new words introduced in this section (display forms) */
   newWords: string[];
+  /** Exact stem keys introduced in this section for O(1) UI filtering */
+  newStemKeys?: string[];
 }
 
 export interface FrequencyBucket {

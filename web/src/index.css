@@ -85,3 +85,22 @@
 ::-webkit-scrollbar-thumb:hover {
   background: var(--color-muted-foreground);
 }
+
+/*
+ * Long-list performance.
+ *
+ * content-visibility lets the browser skip layout, paint and hit-testing for
+ * off-screen rows. On book-length reader text and multi-thousand-word
+ * vocabulary tables this is the difference between a smooth scroll and a
+ * multi-second freeze. contain-intrinsic-size keeps the scrollbar stable by
+ * giving skipped elements a placeholder height.
+ */
+.reader-line {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 1.75rem;
+}
+
+.virtual-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 3.25rem;
+}

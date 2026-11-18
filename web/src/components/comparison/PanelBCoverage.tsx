@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import type { ComparisonResult } from '../../hooks/useComparisonData';
 import { useLanguage } from '../../App';
 import { t } from '../../i18n/translations';
@@ -9,14 +10,14 @@ interface PanelBCoverageProps {
 export function PanelBCoverage({ data }: PanelBCoverageProps) {
   const { language } = useLanguage();
   const texts = data.texts;
-  
-  const getCoverage = (sourceId: string, targetId: string) => {
-    if (sourceId === targetId) return null;
-    const match = data.coverage.find(
-      c => c.sourceId === sourceId && c.targetId === targetId
-    );
-    return match ? match.coveragePercent : 0;
-  };
+
+  const coverageMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of data.coverage) {
+      map.set(`${c.sourceId}\0${c.targetId}`, c.coveragePercent);
+    }
+    return map;
+  }, [data.coverage]);
 
   const getIntensityClass = (percent: number | null) => {
     if (percent === null) return 'bg-muted/20 text-muted-foreground';
@@ -43,7 +44,7 @@ export function PanelBCoverage({ data }: PanelBCoverageProps) {
               <th className="p-2 text-left text-xs font-medium text-muted-foreground border-b border-border">
                 Source ↓ \ Target →
               </th>
-              {texts.map(text => (
+              {texts.map((text) => (
                 <th key={text.id} className="p-2 text-center text-xs font-medium text-foreground border-b border-border">
                   {text.label}
                 </th>
@@ -51,15 +52,16 @@ export function PanelBCoverage({ data }: PanelBCoverageProps) {
             </tr>
           </thead>
           <tbody>
-            {texts.map(source => (
+            {texts.map((source) => (
               <tr key={source.id}>
                 <th className="p-2 text-left text-xs font-medium text-foreground border-b border-border whitespace-nowrap">
                   {source.label}
                 </th>
-                {texts.map(target => {
-                  const coverage = getCoverage(source.id, target.id);
+                {texts.map((target) => {
+                  const coverage =
+                    source.id === target.id ? null : (coverageMap.get(`${source.id}\0${target.id}`) ?? 0);
                   return (
-                    <td 
+                    <td
                       key={`${source.id}-${target.id}`}
                       className={`p-3 text-center text-sm border-b border-border transition-all duration-200 hover:scale-105 hover:shadow-md cursor-default ${getIntensityClass(coverage)}`}
                     >
@@ -72,7 +74,7 @@ export function PanelBCoverage({ data }: PanelBCoverageProps) {
           </tbody>
         </table>
       </div>
-      
+
       <div className="mt-6 text-xs text-muted-foreground space-y-2">
         <p>
           <strong>{t('Read as', language)}:</strong> "{t('Vocabulary from [Row] covers X% of the unique words in [Column].', language)}"

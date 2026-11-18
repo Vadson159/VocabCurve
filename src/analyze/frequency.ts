@@ -4,6 +4,12 @@ import { enhanceGenders } from "./wiktionary-gender.js";
 import type { StemFunction } from "./stem.js";
 import { tokenize, type TokenizeOptions, type TokenizeResult } from "./tokenize.js";
 
+// Keep aligned with compare.ts: the UI paginates 3 contexts per page, so 60
+// examples (20 pages) gives plenty of variety without multi-MB JSON bloat.
+const MAX_EXAMPLES = 60;
+const SENTENCE_SPLIT_RE = /(?<=[.?!…])\s+|\r?\n+/;
+const UNICODE_WORD_RE = /\p{L}+/gu;
+
 export interface SectionTokenData {
   sectionIndex: number;
   tokens: string[];
@@ -16,9 +22,10 @@ export function buildSectionTokenData(
   doc: Document,
   stem: StemFunction,
   tokenOpts: TokenizeOptions,
+  preTokenized?: TokenizeResult[],
 ): SectionTokenData[] {
-  return doc.sections.map((section) => {
-    const result: TokenizeResult = tokenize(section.text, tokenOpts);
+  return doc.sections.map((section, idx) => {
+    const result: TokenizeResult = preTokenized?.[idx] ?? tokenize(section.text, tokenOpts);
     const stemmedTokens = new Map<string, string[]>();
 
     for (const token of result.tokens) {
@@ -41,6 +48,44 @@ export function buildSectionTokenData(
   });
 }
 
+function inferPosHeuristic(
+  stem: string,
+  displayForm: string,
+  lang: string,
+): 'Noun' | 'Verb' | 'Adjective' | 'Other' {
+  if (lang === 'spanish' || lang === 'es') {
+    if (stem.endsWith('ar') || stem.endsWith('er') || stem.endsWith('ir')) return 'Verb';
+    if (/(mente|ísimo|osa|oso|ico|ica)$/.test(stem)) return 'Adjective';
+    if (/(ción|sión|dad|tad|tud|aje|ero|era)$/.test(stem)) return 'Noun';
+    return 'Other';
+  }
+  if (lang === 'polish' || lang === 'pl') {
+    if (stem.endsWith('ć') || stem.endsWith('c')) return 'Verb';
+    if (/(ość|nie|cie|ar|er|or)$/.test(stem)) return 'Noun';
+    if (/(owy|owa|owe|ny|na|ne|ski|ska|ske)$/.test(stem)) return 'Adjective';
+    return 'Other';
+  }
+  if (lang === 'russian' || lang === 'ru') {
+    if (/(ть|ти|ться|тись)$/.test(stem)) return 'Verb';
+    if (/(ий|ый|ая|ое|ые|ие|ой|ее)$/.test(stem)) return 'Adjective';
+    if (/(ость|ство|ние|тие|ик|ка|ия|ие)$/.test(stem)) return 'Noun';
+    return 'Other';
+  }
+  if (lang === 'english' || lang === 'en') {
+    if (stem.length > 4 && /(ing|ize|ify|en)$/.test(stem)) return 'Verb';
+    if (stem.length > 3 && /(able|ible|ous|ive|ful|less|al|ic|ish|y)$/.test(stem)) return 'Adjective';
+    if (/(ion|ity|ment|ness|nce|ery|ship|ism)$/.test(stem)) return 'Noun';
+    return 'Other';
+  }
+  // German and fallback
+  if (displayForm && displayForm.length > 1 && displayForm[0] === displayForm[0].toUpperCase()) {
+    return 'Noun';
+  }
+  if (stem.endsWith('en') || stem.endsWith('t') || stem.endsWith('st')) return 'Verb';
+  if (/(ig|lich|bar|isch|sam|haft)$/.test(stem)) return 'Adjective';
+  return 'Other';
+}
+
 export async function buildVocabulary(
   doc: Document,
   sectionData: SectionTokenData[],
@@ -50,6 +95,7 @@ export async function buildVocabulary(
     string,
     { forms: Map<string, number>; sections: Set<number> }
   >();
+  const formToStem = new Map<string, string>();
 
   for (const section of sectionData) {
     for (const [stemKey, tokens] of section.stemmedTokens) {
@@ -57,20 +103,64 @@ export async function buildVocabulary(
       if (!entry) {
         entry = { forms: new Map(), sections: new Set() };
         globalStems.set(stemKey, entry);
+        formToStem.set(stemKey.toLowerCase(), stemKey);
       }
 
       entry.sections.add(section.sectionIndex);
       for (const token of tokens) {
         entry.forms.set(token, (entry.forms.get(token) ?? 0) + 1);
+        formToStem.set(token, stemKey);
+      }
+    }
+  }
+
+  if (lemmaDisplayForms) {
+    for (const [stemKey, display] of lemmaDisplayForms) {
+      if (globalStems.has(stemKey)) {
+        formToStem.set(display.toLowerCase(), stemKey);
+      }
+    }
+  }
+
+  // Clean source name (remove directory and -analyzed.md suffix if present)
+  const sourceName = basename(doc.source)
+    .replace(/-analyzed\.md$/i, '')
+    .replace(/\.(docx|pdf|md|txt|json|epub|fb2)$/i, '');
+
+  // Single-pass O(totalWords) inverted sentence index instead of O(V * S)
+  // per-word regex scans. Also fixes Cyrillic / accented word boundaries where
+  // JS's ASCII-only \b matched zero sentences.
+  const examplesByStem = new Map<string, ExampleEntry[]>();
+
+  for (const section of doc.sections) {
+    const rawSentences = section.text.split(SENTENCE_SPLIT_RE);
+    for (let i = 0; i < rawSentences.length; i++) {
+      const sent = rawSentences[i].trim();
+      if (!sent) continue;
+
+      const words = sent.match(UNICODE_WORD_RE);
+      if (!words) continue;
+
+      const seenInSentence = new Set<string>();
+      for (let w = 0; w < words.length; w++) {
+        const stemKey = formToStem.get(words[w].toLowerCase());
+        if (!stemKey || seenInSentence.has(stemKey)) continue;
+        seenInSentence.add(stemKey);
+
+        let list = examplesByStem.get(stemKey);
+        if (!list) {
+          list = [];
+          examplesByStem.set(stemKey, list);
+        }
+        if (list.length < MAX_EXAMPLES) {
+          list.push({ text: sent, source: sourceName });
+        }
       }
     }
   }
 
   const vocabulary: WordEntry[] = [];
-
-  const allSentences = doc.sections.flatMap(s => 
-    s.text.split(/(?<=[.?!])\s+/).map(x => x.trim()).filter(x => x.length > 0)
-  );
+  const lang = doc.language.toLowerCase();
 
   for (const [stem, entry] of globalStems) {
     const forms: Record<string, number> = {};
@@ -87,76 +177,9 @@ export async function buildVocabulary(
       }
     }
 
-    let displayForm: string;
-    if (lemmaDisplayForms?.has(stem)) {
-      displayForm = lemmaDisplayForms.get(stem)!;
-    } else {
-      displayForm = mostFrequentForm;
-    }
-
-    // POS Heuristic
-    let pos: 'Noun' | 'Verb' | 'Adjective' | 'Other' = 'Other';
-    const lang = doc.language.toLowerCase();
-    
-    if (lang === 'spanish' || lang === 'es') {
-      if (stem.endsWith('ar') || stem.endsWith('er') || stem.endsWith('ir')) {
-        pos = 'Verb';
-      } else if (stem.match(/(mente|ísimo|osa|oso|ico|ica)$/)) {
-        pos = 'Adjective';
-      } else if (stem.match(/(ción|sión|dad|tad|tud|aje|ero|era)$/)) {
-        pos = 'Noun';
-      }
-    } else if (lang === 'polish' || lang === 'pl') {
-      if (stem.endsWith('ć') || stem.endsWith('c')) {
-        pos = 'Verb';
-      } else if (stem.match(/(ość|nie|cie|ar|er|or)$/)) {
-        pos = 'Noun';
-      } else if (stem.match(/(owy|owa|owe|ny|na|ne|ski|ska|ske)$/)) {
-        pos = 'Adjective';
-      }
-    } else if (lang === 'russian' || lang === 'ru') {
-      if (stem.match(/(ть|ти|ться|тись)$/)) {
-        pos = 'Verb';
-      } else if (stem.match(/(ий|ый|ая|ое|ые|ие|ой|ая|ее)$/)) {
-        pos = 'Adjective';
-      } else if (stem.match(/(ость|ство|ние|тие|ик|ка|ия|ие)$/)) {
-        pos = 'Noun';
-      }
-    } else if (lang === 'english' || lang === 'en') {
-      if (stem.match(/(ing|ize|ify|en)$/) && stem.length > 4) {
-        pos = 'Verb';
-      } else if (stem.match(/(able|ible|ous|ive|ful|less|al|ic|ish|y)$/) && stem.length > 3) {
-        pos = 'Adjective';
-      } else if (stem.match(/(ion|ity|ment|ness|nce|ery|ship|ism)$/)) {
-        pos = 'Noun';
-      }
-    } else {
-      // German and fallback
-      if (displayForm && displayForm.length > 1 && displayForm[0] === displayForm[0].toUpperCase()) {
-        pos = 'Noun';
-      } else if (stem.endsWith('en') || stem.endsWith('t') || stem.endsWith('st')) {
-        pos = 'Verb';
-      } else if (stem.match(/(ig|lich|bar|isch|sam|haft)$/)) {
-        pos = 'Adjective';
-      }
-    }
-
-    // Example Sentences
-    const examples: ExampleEntry[] = [];
-    const safeForm = mostFrequentForm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); // Escape regex
-    const searchRegex = new RegExp(`\\b${safeForm}\\b`, 'i');
-    
-    // Clean source name (remove directory and -analyzed.md suffix if present)
-    const sourceName = basename(doc.source)
-      .replace(/-analyzed\.md$/i, '')
-      .replace(/\.(docx|pdf|md|txt|json)$/i, '');
-
-    for (const sent of allSentences) {
-      if (searchRegex.test(sent)) {
-        examples.push({ text: sent, source: sourceName });
-        if (examples.length >= 200) break; // Increased from 2 to 200 examples per source
-      }
-    }
+    const displayForm = lemmaDisplayForms?.get(stem) ?? mostFrequentForm;
+    const pos = inferPosHeuristic(stem, displayForm, lang);
+    const examples = examplesByStem.get(stem) ?? [];
 
     vocabulary.push({
       stem,

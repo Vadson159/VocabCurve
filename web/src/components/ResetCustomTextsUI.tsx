@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import { Trash2, Loader2, CheckCircle2 } from 'lucide-react';
 import { type Language } from '../i18n/translations';
-
-import { apiFsRead, apiFsWrite, apiFsExists, apiFsCopy, apiExec } from '../apiClient';
+import { useSharedUserData } from '../contexts/UserDataContext';
+import { triggerGlobalCompare } from '../hooks/useUserData';
+import { invalidateAnalysisCache } from '../hooks/useAnalysisData';
+import { clearComparisonCache } from '../hooks/useComparisonData';
 
 interface ResetCustomTextsUIProps {
   currentUiLanguage: Language;
@@ -11,61 +13,46 @@ interface ResetCustomTextsUIProps {
 
 export function ResetCustomTextsUI({ currentUiLanguage, onResetSuccess }: ResetCustomTextsUIProps) {
   const [status, setStatus] = useState<'idle' | 'loading' | 'success'>('idle');
+  const { userData, updateRegistry, updateLexicometerChain } = useSharedUserData();
 
   const handleReset = async () => {
-    if (!confirm(currentUiLanguage === 'ru' ? 'Вы уверены, что хотите удалить все добавленные тексты?' : 'Are you sure you want to remove all custom texts?')) return;
+    if (
+      !confirm(
+        currentUiLanguage === 'ru'
+          ? 'Вы уверены, что хотите удалить все добавленные тексты для текущего языка?'
+          : 'Are you sure you want to remove all custom texts for the current language?',
+      )
+    ) {
+      return;
+    }
 
     setStatus('loading');
-    
-    try {
-      const userDataPath = 'user-data.json';
-      
-      const defaultRegistry: any[] = [];
 
-      let userData: any = { knownWords: [], ignoredWords: [], trackedWords: [], registry: [] };
-      if (await apiFsExists(userDataPath)) {
-        try {
-          const raw = await apiFsRead(userDataPath);
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            userData = { ...userData, ...parsed, trackedWords: parsed.trackedWords || [] };
-          }
-        } catch (e) { }
-      }
-      userData.registry = defaultRegistry;
-      
-      await apiFsWrite(userDataPath, JSON.stringify(userData, null, 2));
-      
-      const compareCmd = `npx tsx src/compare.ts`;
-      const { error } = await apiExec(compareCmd);
-      
-      if (!error) {
-        try {
-          const compSrc = 'web/public/comparison.json';
-          const compDst = 'web/dist/comparison.json';
-          if (await apiFsExists(compSrc)) {
-            await apiFsCopy(compSrc, compDst);
-          }
-        } catch (e) { }
-        
+    try {
+      // Clear both top-level registry AND registries[targetLanguage] via updateRegistry,
+      // and clear the active language's lexicometerChain.
+      updateLexicometerChain([]);
+      await updateRegistry([]);
+
+      invalidateAnalysisCache();
+      clearComparisonCache();
+
+      await triggerGlobalCompare(() => {
         setStatus('success');
         setTimeout(() => {
           onResetSuccess();
           setStatus('idle');
-        }, 1000);
-      } else {
-        console.error("Comparison regeneration failed:", error);
-        setStatus('idle');
-      }
+        }, 600);
+      }, userData.targetLanguage);
     } catch (e) {
-      console.error("Registry reset failed:", e);
+      console.error('Registry reset failed:', e);
       setStatus('idle');
     }
   };
 
   return (
     <button
-      onClick={handleReset}
+      onClick={() => void handleReset()}
       disabled={status === 'loading'}
       className="flex items-center gap-2 px-4 py-2 bg-red-500/10 hover:bg-red-500/20 text-red-500 rounded-lg font-medium transition-colors disabled:opacity-50 h-full"
       title={currentUiLanguage === 'ru' ? 'Удалить кастомные тексты' : 'Clear custom texts'}

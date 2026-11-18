@@ -40,38 +40,38 @@ if (ext.endsWith('.epub')) {
 }
 
 if ((config.structure.splitChars && config.structure.splitChars > 0) || (doc.sections.length === 1 && doc.sections[0].text.length > 5000)) {
-  const size = (config.structure.splitChars && config.structure.splitChars > 0) 
-    ? config.structure.splitChars 
+  const size = (config.structure.splitChars && config.structure.splitChars > 0)
+    ? config.structure.splitChars
     : 10000;
-  
+
   if (!config.structure.splitChars || config.structure.splitChars === 0) {
     console.log(`  Auto-splitting large document into sections (default ${size} chars)...`);
   } else {
     console.log(`  Applying manual content splitting (${size} chars/section)...`);
   }
-  
-  const allText = doc.sections.map((s: any) => s.text).join('\n\n');
-  
+
+  const allText = doc.sections.map((s) => s.text).join('\n\n');
+
   const newSections = [];
   let currentStart = 0;
   let index = 0;
   while (currentStart < allText.length) {
-    let rawEnd = currentStart + size;
+    const rawEnd = currentStart + size;
     let end = rawEnd;
     if (rawEnd < allText.length) {
       const chunk = allText.slice(currentStart, rawEnd);
       const lastDoubleNewline = chunk.lastIndexOf('\n\n');
       const lastNewline = chunk.lastIndexOf('\n');
       const lastSpace = chunk.lastIndexOf(' ');
-      
+
       if (lastDoubleNewline > size / 2) end = currentStart + lastDoubleNewline;
       else if (lastNewline > size / 2) end = currentStart + lastNewline;
       else if (lastSpace > 0) end = currentStart + lastSpace;
     }
-    
-    const textChunk = allText.slice(currentStart, end);
-    if (textChunk.trim().length > 0) {
-      newSections.push({ index: index, title: `Часть ${index + 1}`, text: textChunk.trim() });
+
+    const textChunk = allText.slice(currentStart, end).trim();
+    if (textChunk.length > 0) {
+      newSections.push({ index, title: `Часть ${index + 1}`, text: textChunk });
       index++;
     }
     currentStart = end;
@@ -91,13 +91,16 @@ const tokenOpts = {
   language: config.input.language,
 };
 
+// Tokenize every section once and reuse the results for both batch stemming and
+// per-section statistics.
+const preTokenized = doc.sections.map((section) => tokenize(section.text, tokenOpts));
+
 let stem;
 let lemmaDisplayForms: Map<string, string> | undefined;
 if (config.analysis.stemmer === "simplemma") {
   const allUniqueTokens = new Set<string>();
   const allOriginalForms = new Map<string, string>();
-  for (const section of doc.sections) {
-    const result = tokenize(section.text, tokenOpts);
+  for (const result of preTokenized) {
     for (const token of result.tokens) {
       allUniqueTokens.add(token);
     }
@@ -111,10 +114,10 @@ if (config.analysis.stemmer === "simplemma") {
   stem = batchResult.stem;
   lemmaDisplayForms = batchResult.lemmaDisplayForms;
 } else {
-  stem = createStemmer(config.analysis.stemmer);
+  stem = createStemmer(config.analysis.stemmer, config.input.language);
 }
 
-const sectionData = buildSectionTokenData(doc, stem, tokenOpts);
+const sectionData = buildSectionTokenData(doc, stem, tokenOpts, preTokenized);
 
 const vocabulary = await buildVocabulary(doc, sectionData, lemmaDisplayForms);
 const progression = buildProgression(doc, sectionData);
@@ -160,9 +163,10 @@ if (result.meta.source.includes("/web/")) {
   result.meta.source = result.meta.source.split("/web/").pop()!;
 }
 
-const allText = doc.sections.map((s: any) => s.text).join("\n\n");
+const allText = doc.sections.map((s) => s.text).join("\n\n");
 writeFileSync(outputMdPath, allText, "utf-8");
-writeFileSync(outputPath, JSON.stringify(result, null, 2), "utf-8");
+// Minified JSON cuts disk & browser transfer size by ~40-50% on book-length analyses.
+writeFileSync(outputPath, JSON.stringify(result), "utf-8");
 
 console.log(`\n✓ Analysis complete`);
 console.log(`  Sections: ${result.meta.totalSections}`);

@@ -1,10 +1,40 @@
+const ES_MASC_EXCEPTIONS = new Set(['día', 'mapa', 'planeta', 'sofá', 'programa', 'sistema', 'problema', 'tema', 'idioma', 'clima']);
+const ES_FEM_EXCEPTIONS = new Set(['mano', 'radio', 'moto', 'foto', 'flor']);
+
+const DE_FEM_NIS = new Set(['erlaubnis', 'kenntnis', 'finsternis', 'besorgnis', 'erkenntnis']);
+const DE_MASC_E = new Set(['name', 'junge', 'käse', 'gedanke', 'glaube', 'wille', 'buchstabe']);
+const DE_NEUT_E = new Set(['auge', 'ende', 'interesse', 'erbe']);
+const DE_NEUT_ER = new Set(['wasser', 'wetter', 'fenster', 'zimmer', 'alter', 'messer', 'opfer', 'fieber', 'theater']);
+const DE_FEM_ER = new Set(['mutter', 'tochter', 'butter', 'schwester', 'nummer', 'feder', 'leiter', 'mauer']);
+
+const LANG_TO_ISO: Record<string, string> = {
+  german: 'de',
+  de: 'de',
+  spanish: 'es',
+  es: 'es',
+  polish: 'pl',
+  pl: 'pl',
+  english: 'en',
+  en: 'en',
+  russian: 'ru',
+  ru: 'ru',
+};
+
+export function toIsoLang(lang?: string): string {
+  if (!lang) return 'de';
+  return LANG_TO_ISO[lang.toLowerCase()] || 'de';
+}
+
 export function getArticle(word: string, pos: string, lang: string): string | null {
   if (pos !== 'Noun' || !word) return null;
 
   const w = word.toLowerCase();
+  const iso = toIsoLang(lang);
 
-  if (lang === 'spanish') {
-    // Highly accurate Spanish rules
+  if (iso === 'es') {
+    if (ES_MASC_EXCEPTIONS.has(w)) return 'el';
+    if (ES_FEM_EXCEPTIONS.has(w)) return 'la';
+
     if (
       w.endsWith('a') ||
       w.endsWith('ción') ||
@@ -17,7 +47,6 @@ export function getArticle(word: string, pos: string, lang: string): string | nu
       w.endsWith('umbre') ||
       w.endsWith('sis')
     ) {
-      if (['día', 'mapa', 'planeta', 'sofá', 'programa', 'sistema'].includes(w)) return 'el';
       return 'la';
     }
 
@@ -30,15 +59,13 @@ export function getArticle(word: string, pos: string, lang: string): string | nu
       w.endsWith('ambre') ||
       w.endsWith('er')
     ) {
-      if (['mano', 'radio', 'moto', 'foto'].includes(w)) return 'la';
       return 'el';
     }
 
-    return 'el/la'; // Default ambiguous
+    return 'el/la';
   }
 
-  if (lang === 'german') {
-    // German rules are notoriously tricky, but these cover a lot of common words
+  if (iso === 'de') {
     if (
       w.endsWith('ung') ||
       w.endsWith('heit') ||
@@ -66,7 +93,7 @@ export function getArticle(word: string, pos: string, lang: string): string | nu
       w.endsWith('ma') ||
       w.endsWith('nis')
     ) {
-      if (['erlaubnis', 'kenntnis', 'finsternis'].includes(w)) return 'die';
+      if (DE_FEM_NIS.has(w)) return 'die';
       return 'das';
     }
 
@@ -86,14 +113,14 @@ export function getArticle(word: string, pos: string, lang: string): string | nu
     }
 
     if (w.endsWith('e')) {
-      if (['name', 'junge', 'käse', 'gedanke'].includes(w)) return 'der';
-      if (['auge', 'ende'].includes(w)) return 'das';
+      if (DE_MASC_E.has(w)) return 'der';
+      if (DE_NEUT_E.has(w)) return 'das';
       return 'die';
     }
-    
+
     if (w.endsWith('er')) {
-      if (['wasser', 'wetter', 'fenster', 'zimmer', 'alter', 'messer'].includes(w)) return 'das';
-      if (['mutter', 'tochter', 'butter', 'schwester', 'nummer'].includes(w)) return 'die';
+      if (DE_NEUT_ER.has(w)) return 'das';
+      if (DE_FEM_ER.has(w)) return 'die';
       return 'der';
     }
 
@@ -104,8 +131,36 @@ export function getArticle(word: string, pos: string, lang: string): string | nu
 }
 
 export function formatNounCapitalization(wordForm: string, lang: string): string {
-  if (lang === 'german' && wordForm && wordForm.length > 0) {
+  if (toIsoLang(lang) === 'de' && wordForm && wordForm.length > 0) {
     return wordForm.charAt(0).toUpperCase() + wordForm.slice(1);
   }
   return wordForm;
+}
+
+/** O(k) scan for the highest-count surface form without allocating/sorting entries. */
+export function getMostFrequentForm(
+  forms: Record<string, number> | undefined,
+  fallback: string,
+): string {
+  if (!forms) return fallback;
+  let bestForm = '';
+  let bestCount = -1;
+  for (const form in forms) {
+    const c = forms[form];
+    if (c > bestCount) {
+      bestCount = c;
+      bestForm = form;
+    }
+  }
+  return bestForm || fallback;
+}
+
+/** Safely unwrap an example item whether stored as `{ text, source }` or plain `string`. */
+export function getExampleText(ex: unknown): string {
+  if (!ex) return '';
+  if (typeof ex === 'string') return ex;
+  if (typeof ex === 'object' && 'text' in ex) {
+    return String((ex as { text?: unknown }).text || '');
+  }
+  return '';
 }

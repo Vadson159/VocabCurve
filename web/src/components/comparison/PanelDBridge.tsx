@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import type { ComparisonResult } from '../../hooks/useComparisonData';
 import { useLanguage } from '../../App';
 import { useSharedUserData } from '../../contexts/UserDataContext';
@@ -9,43 +9,63 @@ interface PanelDBridgeProps {
   data: ComparisonResult;
 }
 
+const PAIR_SEP = ':::';
+
+function makePairKey(sourceId: string, targetId: string): string {
+  return `${sourceId}${PAIR_SEP}${targetId}`;
+}
+
 export function PanelDBridge({ data }: PanelDBridgeProps) {
   const { language } = useLanguage();
-  const { userData } = useSharedUserData();
-  
-  const knownWords = new Set(userData.knownWords);
-  const ignoredWords = new Set(userData.ignoredWords);
-  const trackedWords = new Set(userData.trackedWords || []);
+  const { knownSet: knownWords, ignoredSet: ignoredWords, trackedSet: trackedWords } = useSharedUserData();
 
   const [selectedPair, setSelectedPair] = useState<string>(() => {
-    const firstCoverage = data.coverage && data.coverage.length > 0 ? data.coverage[0] : null;
-    return firstCoverage ? `${firstCoverage.sourceId}-${firstCoverage.targetId}` : '';
+    const first = data.coverage?.[0];
+    return first ? makePairKey(first.sourceId, first.targetId) : '';
   });
+
+  // Reset to first valid pair when language or active texts change
+  useEffect(() => {
+    if (!data.coverage || data.coverage.length === 0) {
+      if (selectedPair) setSelectedPair('');
+      return;
+    }
+    const exists = data.coverage.some((c) => makePairKey(c.sourceId, c.targetId) === selectedPair);
+    if (!exists) {
+      setSelectedPair(makePairKey(data.coverage[0].sourceId, data.coverage[0].targetId));
+    }
+  }, [data.coverage, selectedPair]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [filterStatus, setFilterStatus] = useState<'all' | 'known' | 'tracked' | 'ignored' | 'unmarked'>('all');
   const [expandedTiers, setExpandedTiers] = useState<Record<string, boolean>>({ core: true, medium: false, rare: false });
 
   const currentCoverage = useMemo(() => {
-    if (!selectedPair) return null;
-    const [sourceId, targetId] = selectedPair.split('-');
-    return data.coverage?.find(c => c.sourceId === sourceId && c.targetId === targetId);
-  }, [data, selectedPair]);
+    if (!data.coverage || data.coverage.length === 0) return null;
+    if (selectedPair) {
+      const sepIdx = selectedPair.indexOf(PAIR_SEP);
+      if (sepIdx !== -1) {
+        const sourceId = selectedPair.slice(0, sepIdx);
+        const targetId = selectedPair.slice(sepIdx + PAIR_SEP.length);
+        const found = data.coverage.find((c) => c.sourceId === sourceId && c.targetId === targetId);
+        if (found) return found;
+      }
+    }
+    return data.coverage[0];
+  }, [data.coverage, selectedPair]);
 
   const filteredBridgeWords = useMemo(() => {
     if (!currentCoverage) return [];
-    
+
     let words = currentCoverage.bridgeWords;
-    
-    // Search filter
+
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
-      words = words.filter(w => w.displayForm.toLowerCase().includes(q) || w.stem.toLowerCase().includes(q));
+      words = words.filter((w) => w.displayForm.toLowerCase().includes(q) || w.stem.toLowerCase().includes(q));
     }
-    
-    // Status filter
+
     if (filterStatus !== 'all') {
-      words = words.filter(w => {
+      words = words.filter((w) => {
         if (filterStatus === 'known') return knownWords.has(w.stem);
         if (filterStatus === 'tracked') return trackedWords.has(w.stem);
         if (filterStatus === 'ignored') return ignoredWords.has(w.stem);
@@ -53,21 +73,26 @@ export function PanelDBridge({ data }: PanelDBridgeProps) {
         return true;
       });
     }
-    
+
     return words;
   }, [currentCoverage, searchQuery, filterStatus, knownWords, trackedWords, ignoredWords]);
 
   const tiers = useMemo(() => {
-    const core = filteredBridgeWords.filter(w => w.countInTarget >= 20);
-    const medium = filteredBridgeWords.filter(w => w.countInTarget >= 6 && w.countInTarget < 20);
-    const rare = filteredBridgeWords.filter(w => w.countInTarget < 6);
+    const core: typeof filteredBridgeWords = [];
+    const medium: typeof filteredBridgeWords = [];
+    const rare: typeof filteredBridgeWords = [];
+    for (const w of filteredBridgeWords) {
+      if (w.countInTarget >= 20) core.push(w);
+      else if (w.countInTarget >= 6) medium.push(w);
+      else rare.push(w);
+    }
     return { core, medium, rare };
   }, [filteredBridgeWords]);
 
   if (!currentCoverage) return null;
 
   const toggleTier = (tier: string) => {
-    setExpandedTiers(prev => ({ ...prev, [tier]: !prev[tier] }));
+    setExpandedTiers((prev) => ({ ...prev, [tier]: !prev[tier] }));
   };
 
   const getWordStatusStyle = (stem: string) => {
@@ -77,13 +102,13 @@ export function PanelDBridge({ data }: PanelDBridgeProps) {
     return 'border-border bg-background text-foreground';
   };
 
-  const renderTier = (id: string, label: string, colorClass: string, words: any[]) => {
+  const renderTier = (id: string, label: string, colorClass: string, words: typeof filteredBridgeWords) => {
     if (words.length === 0) return null;
     const isExpanded = expandedTiers[id];
-    
+
     return (
       <div className="border border-border rounded-lg overflow-hidden mb-4 bg-card">
-        <button 
+        <button
           onClick={() => toggleTier(id)}
           className="w-full flex items-center justify-between p-4 hover:bg-muted/30 transition-colors"
         >
@@ -94,19 +119,17 @@ export function PanelDBridge({ data }: PanelDBridgeProps) {
           </div>
           <span className="text-xs font-mono text-muted-foreground">{words.length} words</span>
         </button>
-        
+
         {isExpanded && (
           <div className="p-4 border-t border-border bg-background/50">
             <div className="flex flex-wrap gap-2">
-              {words.map((word, i) => (
+              {words.map((word) => (
                 <div
-                  key={i}
+                  key={word.stem}
                   className={`flex items-center rounded-md overflow-hidden border hover:-translate-y-0.5 hover:shadow-md transition-all duration-150 cursor-default ${getWordStatusStyle(word.stem)}`}
                   title={`Stem: ${word.stem}`}
                 >
-                  <span className="px-3 py-1.5 text-sm font-medium">
-                    {word.displayForm}
-                  </span>
+                  <span className="px-3 py-1.5 text-sm font-medium">{word.displayForm}</span>
                   <span className="px-2 py-1.5 text-xs border-l border-current/20 opacity-80 font-mono flex items-center bg-current/5">
                     {word.countInTarget}
                   </span>
@@ -128,18 +151,21 @@ export function PanelDBridge({ data }: PanelDBridgeProps) {
             {t('Words that appear in the target text but are NOT covered by the source text.', language)}
           </p>
         </div>
-        
+
         <div className="flex flex-col gap-3 min-w-[300px]">
-          <select 
+          <select
             className="bg-background border border-border rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 text-foreground font-medium"
-            value={selectedPair}
+            value={makePairKey(currentCoverage.sourceId, currentCoverage.targetId)}
             onChange={(e) => setSelectedPair(e.target.value)}
           >
-            {data.coverage.map(c => (
-              <option key={`${c.sourceId}-${c.targetId}`} value={`${c.sourceId}-${c.targetId}`}>
-                {c.sourceLabel} → {c.targetLabel}
-              </option>
-            ))}
+            {data.coverage.map((c) => {
+              const key = makePairKey(c.sourceId, c.targetId);
+              return (
+                <option key={key} value={key}>
+                  {c.sourceLabel} → {c.targetLabel}
+                </option>
+              );
+            })}
           </select>
         </div>
       </div>
@@ -150,14 +176,13 @@ export function PanelDBridge({ data }: PanelDBridgeProps) {
             {currentCoverage.bridgeWordsTotal.toLocaleString()}
           </span>
           <span className="text-muted-foreground md:ml-2">
-            words in <strong className="text-foreground">{currentCoverage.targetLabel}</strong> not covered by <strong className="text-foreground">{currentCoverage.sourceLabel}</strong>
+            words in <strong className="text-foreground">{currentCoverage.targetLabel}</strong> not covered by{' '}
+            <strong className="text-foreground">{currentCoverage.sourceLabel}</strong>
           </span>
         </div>
         <div className="text-left md:text-right border-t md:border-t-0 border-border pt-4 md:pt-0">
           <span className="text-sm text-muted-foreground block">{t('Coverage', language)}</span>
-          <span className="text-2xl font-medium text-primary">
-            {currentCoverage.coveragePercent.toFixed(1)}%
-          </span>
+          <span className="text-2xl font-medium text-primary">{currentCoverage.coveragePercent.toFixed(1)}%</span>
         </div>
       </div>
 
@@ -172,7 +197,7 @@ export function PanelDBridge({ data }: PanelDBridgeProps) {
             className="w-full bg-background border border-border text-foreground rounded-lg pl-10 pr-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-primary/50"
           />
         </div>
-        
+
         <div className="flex p-1 bg-muted/30 border border-border rounded-lg gap-1 overflow-x-auto">
           <button
             onClick={() => setFilterStatus('all')}
@@ -204,7 +229,9 @@ export function PanelDBridge({ data }: PanelDBridgeProps) {
       <div className="space-y-4">
         {(searchQuery || filterStatus !== 'all') && filteredBridgeWords.length === 0 ? (
           <div className="text-center py-12 bg-background border border-border border-dashed rounded-xl">
-            <p className="text-muted-foreground">{language === 'ru' ? 'Слова не найдены по текущим фильтрам.' : 'No words match the current filters.'}</p>
+            <p className="text-muted-foreground">
+              {language === 'ru' ? 'Слова не найдены по текущим фильтрам.' : 'No words match the current filters.'}
+            </p>
           </div>
         ) : (
           <>

@@ -9,7 +9,6 @@ import { PanelCCurves } from './comparison/PanelCCurves';
 import { PanelDBridge } from './comparison/PanelDBridge';
 import { PanelEOverview } from './comparison/PanelEOverview';
 import { X, EyeOff, Loader2, GripVertical, Eye, RotateCcw } from 'lucide-react';
-
 import { apiExec, apiFsExists, apiFsCopy } from '../apiClient';
 
 interface ComparisonViewProps {
@@ -28,53 +27,52 @@ export function ComparisonView({ data, onRefresh }: ComparisonViewProps) {
     setLocalRegistry(userData.registry);
   }, [userData.registry]);
 
-  const runCompare = useCallback(async (newReg: RegistryItem[]) => {
-    setIsProcessing(true);
-    updateRegistry(newReg); // Saves user-data.json
+  const runCompare = useCallback(
+    async (newReg: RegistryItem[]) => {
+      setIsProcessing(true);
+      await updateRegistry(newReg);
 
-    const compareCmd = `npx tsx src/compare.ts`;
-    
-    await apiExec(compareCmd);
-    try {
-      const compSrc = `web/public/comparison.json`;
-      const compDst = `web/dist/comparison.json`;
-      if (await apiFsExists(compSrc)) {
-        await apiFsCopy(compSrc, compDst);
-      }
-    } catch (e) {}
+      const compareCmd = `npx tsx src/compare.ts --lang ${userData.targetLanguage}`;
+      await apiExec(compareCmd);
+      try {
+        const compSrc = 'cache/comparison.json';
+        const compDst = 'web/dist/comparison.json';
+        if (await apiFsExists(compSrc)) {
+          await apiFsCopy(compSrc, compDst);
+        }
+      } catch {}
 
-    onRefresh();
-    setIsProcessing(false);
-  }, [updateRegistry, onRefresh]);
+      onRefresh();
+      setIsProcessing(false);
+    },
+    [updateRegistry, userData.targetLanguage, onRefresh],
+  );
 
   const handleToggleHide = (id: string, currentHidden: boolean) => {
-    const next = localRegistry.map(item => item.id === id ? { ...item, hidden: !currentHidden } : item);
+    const next = localRegistry.map((item) => (item.id === id ? { ...item, hidden: !currentHidden } : item));
     setLocalRegistry(next);
-    runCompare(next);
+    void runCompare(next);
   };
 
   const handleDelete = (id: string) => {
-    // Only allow deletions of non-default texts, maybe? Or all? User requested delete.
-    const next = localRegistry.filter(item => item.id !== id);
+    const next = localRegistry.filter((item) => item.id !== id);
     setLocalRegistry(next);
-    runCompare(next);
+    void runCompare(next);
   };
 
   const handleReset = () => {
     if (!window.confirm(language === 'ru' ? 'Сбросить все кастомные тексты?' : 'Reset all custom texts?')) return;
     const lang = userData.targetLanguage || 'german';
     const langDefaults = defaultRegistries[lang] || defaultRegistries.german;
-    const next = langDefaults.map(item => ({ ...item, hidden: false }));
+    const next = langDefaults.map((item) => ({ ...item, hidden: false }));
     setLocalRegistry(next);
-    runCompare(next);
+    void runCompare(next);
   };
 
-  // Drag and Drop
   const handleDragStart = (e: React.DragEvent, index: number) => {
     setDraggedIdx(index);
     e.dataTransfer.setData('text/plain', index.toString());
     e.dataTransfer.effectAllowed = 'move';
-    // Small delay to allow visual drag image to capture before styling changes
     setTimeout(() => {
       if (e.target instanceof HTMLElement) {
         e.target.style.opacity = '0.5';
@@ -95,9 +93,9 @@ export function ComparisonView({ data, onRefresh }: ComparisonViewProps) {
     const draggedItem = items[draggedIdx];
     items.splice(draggedIdx, 1);
     items.splice(dropIndex, 0, draggedItem);
-    
+
     setLocalRegistry(items);
-    runCompare(items);
+    void runCompare(items);
     setDraggedIdx(null);
   };
 
@@ -115,7 +113,7 @@ export function ComparisonView({ data, onRefresh }: ComparisonViewProps) {
     items.splice(fromIndex, 1);
     items.splice(toIndex, 0, item);
     setLocalRegistry(items);
-    runCompare(items);
+    void runCompare(items);
   };
 
   return (
@@ -130,7 +128,7 @@ export function ComparisonView({ data, onRefresh }: ComparisonViewProps) {
             </div>
           </div>
         )}
-        
+
         <div className="flex-none">
           <div className="bg-accent/20 text-accent-foreground border border-accent/30 font-bold px-3 py-1.5 rounded-full text-xs tracking-wider uppercase">
             ACTIVE TEXTS
@@ -143,12 +141,12 @@ export function ComparisonView({ data, onRefresh }: ComparisonViewProps) {
               key={item.id}
               draggable
               onDragStart={(e) => handleDragStart(e, index)}
-              onDragOver={(e) => handleDragOver(e)}
+              onDragOver={handleDragOver}
               onDrop={(e) => handleDrop(e, index)}
               onDragEnd={handleDragEnd}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full border transition-all cursor-grab active:cursor-grabbing ${
-                item.hidden 
-                  ? 'bg-muted/30 border-border text-muted-foreground' 
+                item.hidden
+                  ? 'bg-muted/30 border-border text-muted-foreground'
                   : 'bg-background border-border text-foreground shadow-sm hover:border-primary/40'
               }`}
             >
@@ -156,17 +154,25 @@ export function ComparisonView({ data, onRefresh }: ComparisonViewProps) {
               <span className="text-sm font-medium mr-1 truncate max-w-[120px] md:max-w-[200px]" title={item.label}>
                 {item.label}
               </span>
-              
+
               <div className="flex items-center gap-1 ml-1 border-l border-border/50 pl-2">
                 <button
-                  onClick={(e) => { e.stopPropagation(); e.preventDefault(); handleToggleHide(item.id, !!item.hidden); }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    handleToggleHide(item.id, !!item.hidden);
+                  }}
                   className="p-1 hover:bg-muted rounded-full transition-colors opacity-70 hover:opacity-100"
-                  title={item.hidden ? "Show" : "Hide"}
+                  title={item.hidden ? 'Show' : 'Hide'}
                 >
                   {item.hidden ? <Eye size={12} /> : <EyeOff size={12} />}
                 </button>
                 <button
-                  onClick={(e) => { e.stopPropagation(); e.preventDefault(); handleDelete(item.id); }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    handleDelete(item.id);
+                  }}
                   className="p-1 hover:bg-destructive/10 hover:text-destructive rounded-full transition-colors opacity-70 hover:opacity-100"
                   title="Delete"
                 >
@@ -177,7 +183,7 @@ export function ComparisonView({ data, onRefresh }: ComparisonViewProps) {
           ))}
         </div>
 
-        <button 
+        <button
           onClick={handleReset}
           className="flex-none flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground px-3 py-1.5 rounded-md hover:bg-muted/50 transition-colors"
         >
@@ -186,21 +192,21 @@ export function ComparisonView({ data, onRefresh }: ComparisonViewProps) {
         </button>
       </div>
 
-      {localRegistry.filter(r => !r.hidden).length === 0 ? (
+      {localRegistry.filter((r) => !r.hidden).length === 0 ? (
         <div className="bg-card border border-dashed border-border rounded-xl p-12 flex flex-col items-center text-center">
           <p className="text-muted-foreground">
-            {language === 'ru' 
-              ? 'Нет активных текстов для сравнения. Добавьте или отобразите тексты для анализа.' 
+            {language === 'ru'
+              ? 'Нет активных текстов для сравнения. Добавьте или отобразите тексты для анализа.'
               : 'No active texts for comparison. Add or unhide texts to analyze.'}
           </p>
         </div>
       ) : (
         <>
           <section>
-            <PanelALadder 
-              data={data} 
-              localRegistry={localRegistry} 
-              onReorder={handleReorder} 
+            <PanelALadder
+              data={data}
+              localRegistry={localRegistry}
+              onReorder={handleReorder}
               onToggleHide={handleToggleHide}
               onDelete={handleDelete}
             />

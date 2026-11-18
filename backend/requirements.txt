@@ -2,6 +2,6 @@ fastapi
 uvicorn
 pydantic
 spacy
-torch
-transformers
+simplemma
+requests
 edge-tts

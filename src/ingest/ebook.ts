@@ -43,35 +43,41 @@ export async function parseEpub(config: Config): Promise<Document> {
     const epub = new EPubClass(filePath);
     
     epub.on("end", () => {
-      let sections: Section[] = [];
-      let index = 0;
-
       const flow = epub.flow;
-      
-      // We need to sequentially extract chapters since getChapter is async (callback based)
+      if (flow.length === 0) {
+        resolvePromise({
+          source: config.input.file,
+          language: config.input.language,
+          sections: []
+        });
+        return;
+      }
+
+      const ordered: Array<Omit<Section, 'index'> | null> = new Array(flow.length).fill(null);
       let chaptersProcessed = 0;
 
-      flow.forEach((chapter: any) => {
+      flow.forEach((chapter: any, flowIdx: number) => {
         epub.getChapter(chapter.id, (err: Error | null, text: string) => {
           if (!err && text) {
             const cleanText = stripHtml(text);
-            if (cleanText.trim().length > 50) { // arbitrary threshold to ignore blank TOCs
-              sections.push({
-                index: 0, // will sort and re-index below
-                title: chapter.title || `Chapter ${sections.length + 1}`,
+            if (cleanText.trim().length > 50) {
+              ordered[flowIdx] = {
+                title: chapter.title || `Chapter ${flowIdx + 1}`,
                 text: cleanText
-              });
+              };
             }
           }
-          
+
           chaptersProcessed++;
           if (chaptersProcessed === flow.length) {
-            // Re-index based on original array order, epub2 getChapter might return out of order.
-            // Actually, we should probably map order directly.
-            // But this simple approach works since chapters correspond to flow indices.
-            // For safety, we just re-index them linearly.
-            sections = sections.map((s, i) => ({ ...s, index: i }));
-            
+            const sections: Section[] = [];
+            for (let i = 0; i < ordered.length; i++) {
+              const item = ordered[i];
+              if (item) {
+                sections.push({ index: sections.length, title: item.title, text: item.text });
+              }
+            }
+
             resolvePromise({
               source: config.input.file,
               language: config.input.language,
@@ -80,14 +86,6 @@ export async function parseEpub(config: Config): Promise<Document> {
           }
         });
       });
-
-      if (flow.length === 0) {
-        resolvePromise({
-          source: config.input.file,
-          language: config.input.language,
-          sections: []
-        });
-      }
     });
 
     epub.on("error", (err: Error) => {
