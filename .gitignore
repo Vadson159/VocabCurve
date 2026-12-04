@@ -12,3 +12,5 @@ Rubbish/
 tmp/
 *.pid
 vocabcurve_log.txt
+.claude/
+desktop.ini
